@@ -177,8 +177,8 @@ Maquette de design de référence (HTML interactif, à jour de l'intention) :
 ---
 
 ## 7. Build / test / preview
-pluginval.exe est À LA RACINE du repo : `F:\DEV\mixme\pluginval.exe` (Windows). Sur une autre
-machine, le récupérer depuis les releases Tracktion/pluginval.
+pluginval.exe est **committé À LA RACINE du repo** (`./pluginval.exe`, Windows x64) → présent
+juste après le clone, aucune récupération manuelle. (GPLv3 Tracktion, redistribution OK.)
 
 ```bash
 cmake -B build                                              # configure (FetchContent JUCE 7.0.12)

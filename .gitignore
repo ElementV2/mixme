@@ -33,9 +33,10 @@ Testing/
 JuceLibraryCode/
 Builds/
 
-# ── Outil tiers (à récupérer séparément : releases Tracktion/pluginval) ──────
-pluginval.exe
-pluginval
+# ── Outil pluginval : COMMITTÉ à la racine (exception au *.exe ci-dessus) ────
+# Volontaire : permet un clone sans AUCUNE étape manuelle (validation prête).
+# pluginval = GPLv3 (Tracktion), redistribution autorisée. Binaire Windows x64.
+!/pluginval.exe
 
 # ── IDE / éditeurs (les projets VS sont régénérés par CMake dans build/) ─────
 .vs/
