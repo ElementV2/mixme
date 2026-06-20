@@ -55,9 +55,24 @@ ConsoleAudioProcessor::ConsoleAudioProcessor()
     for (auto& n : m_nomCount)        n.store(0,       std::memory_order_relaxed);
     m_masterMeterDb.store(-100.0f, std::memory_order_relaxed);
     m_anySolo.store(false,         std::memory_order_relaxed);
+
+    // Écoute le moteur denoise global pour (re)déclarer la latence à l'hôte quand
+    // l'utilisateur bascule Live <-> Studio (message thread).
+    m_apvts.addParameterListener(params::kDnEnable, this);
 }
 
-ConsoleAudioProcessor::~ConsoleAudioProcessor() = default;
+ConsoleAudioProcessor::~ConsoleAudioProcessor()
+{
+    m_apvts.removeParameterListener(params::kDnEnable, this);
+}
+
+// ── Latence voice de-noise : déclarée quand dnEnable change (APVTS listener) ─
+void ConsoleAudioProcessor::parameterChanged(const juce::String& paramID, float newValue)
+{
+    if (paramID == params::kDnEnable)
+        setLatencySamples(newValue > 0.5f
+                              ? mixme::dsp::VoiceDenoiser::kLatencySamples : 0);
+}
 
 // ── Cache des pointeurs de paramètres (lecture RT-safe) ──────────────────────
 void ConsoleAudioProcessor::cacheParameterPointers()
@@ -97,6 +112,29 @@ void ConsoleAudioProcessor::cacheParameterPointers()
         m_pEqHfShelf [i] = m_apvts.getRawParameterValue(chParam(ch, kChEqHfShelf));
         m_pEqLpfFreq [i] = m_apvts.getRawParameterValue(chParam(ch, kChEqLpfFreq));
         m_pEqLpfSlope[i] = m_apvts.getRawParameterValue(chParam(ch, kChEqLpfSlope));
+
+        // GATE + COMP (PHASE 4c).
+        m_pGateOn     [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateOn));
+        m_pGateThresh [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateThresh));
+        m_pGateRange  [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateRange));
+        m_pGateRatio  [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateRatio));
+        m_pGateAttack [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateAttack));
+        m_pGateHold   [i] = m_apvts.getRawParameterValue(chParam(ch, kChGateHold));
+        m_pGateRelease[i] = m_apvts.getRawParameterValue(chParam(ch, kChGateRelease));
+        m_pCompOn     [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompOn));
+        m_pCompThresh [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompThresh));
+        m_pCompRatio  [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompRatio));
+        m_pCompAttack [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompAttack));
+        m_pCompRelease[i] = m_apvts.getRawParameterValue(chParam(ch, kChCompRelease));
+        m_pCompKnee   [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompKnee));
+        m_pCompMakeup [i] = m_apvts.getRawParameterValue(chParam(ch, kChCompMakeup));
+
+        // VOICE DE-NOISE (PHASE 4d).
+        m_pDnOn        [i] = m_apvts.getRawParameterValue(chParam(ch, kChDnOn));
+        m_pDnThreshold [i] = m_apvts.getRawParameterValue(chParam(ch, kChDnThreshold));
+        m_pDnReduction [i] = m_apvts.getRawParameterValue(chParam(ch, kChDnReduction));
+        m_pDnSmoothing [i] = m_apvts.getRawParameterValue(chParam(ch, kChDnSmoothing));
+        m_pDnStereoLink[i] = m_apvts.getRawParameterValue(chParam(ch, kChDnStereoLink));
     }
 
     m_pMasterGain = m_apvts.getRawParameterValue(kMasterGain);
@@ -111,6 +149,8 @@ void ConsoleAudioProcessor::cacheParameterPointers()
     m_pGroupOverrideA = m_apvts.getRawParameterValue(kGroupOverrideA);
     m_pGroupOverrideB = m_apvts.getRawParameterValue(kGroupOverrideB);
     m_pGroupOverrideC = m_apvts.getRawParameterValue(kGroupOverrideC);
+
+    m_pDnEnable = m_apvts.getRawParameterValue(kDnEnable);
 }
 
 // ── Cycle de vie audio ───────────────────────────────────────────────────────
@@ -136,7 +176,11 @@ void ConsoleAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     if (static_cast<int>(m_chanPtrs.size()) < kMaxCh)
         m_chanPtrs.assign(static_cast<std::size_t>(kMaxCh), nullptr);
 
-    setLatencySamples(0);   // zéro latence (CLAUDE.md §1.2)
+    // Latence : 0 si denoise OFF, kLatencySamples si voice de-noise actif. Opt-in,
+    // déclarée à l'hôte (CLAUDE.md §1.2). Aligne aussi le moteur sur l'état courant.
+    const bool dnOn = (m_pDnEnable != nullptr) && (m_pDnEnable->load() > 0.5f);
+    m_engine.setDenoiseEnabled(dnOn);
+    setLatencySamples(dnOn ? mixme::dsp::VoiceDenoiser::kLatencySamples : 0);
 }
 
 void ConsoleAudioProcessor::releaseResources()
@@ -208,6 +252,21 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // unité, exclues des sommes), sans toucher aux modes Mute explicites.
     const bool automixOn = (m_pAutomixOn->load() > 0.5f);
 
+    // Pousse l'EQ de la SOURCE `s` vers la voie moteur `dst` (sert au push normal
+    // ET au miroir stéréo : la voie partenaire hérite de l'EQ de la voie maître).
+    auto pushEq = [this](int dst, std::size_t s)
+    {
+        m_engine.setEqOn (dst, m_pEqOn[s]->load() > 0.5f);
+        m_engine.setEqHpf(dst, m_pEqHpfFreq[s]->load(), juce::roundToInt(m_pEqHpfSlope[s]->load()));
+        m_engine.setEqLF (dst, m_pEqLfFreq[s]->load(), m_pEqLfGain[s]->load(),
+                          m_pEqLfQ[s]->load(), m_pEqLfShelf[s]->load() > 0.5f);
+        m_engine.setEqLMF(dst, m_pEqLmfFreq[s]->load(), m_pEqLmfGain[s]->load(), m_pEqLmfQ[s]->load());
+        m_engine.setEqHMF(dst, m_pEqHmfFreq[s]->load(), m_pEqHmfGain[s]->load(), m_pEqHmfQ[s]->load());
+        m_engine.setEqHF (dst, m_pEqHfFreq[s]->load(), m_pEqHfGain[s]->load(),
+                          m_pEqHfQ[s]->load(), m_pEqHfShelf[s]->load() > 0.5f);
+        m_engine.setEqLpf(dst, m_pEqLpfFreq[s]->load(), juce::roundToInt(m_pEqLpfSlope[s]->load()));
+    };
+
     for (int ch = 0; ch < numCh; ++ch)
     {
         const auto i = static_cast<std::size_t>(ch);
@@ -235,19 +294,62 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         // recalcul de coeffs si inchangé, aucune alloc/lock -> RT-safe (CLAUDE.md §1.1).
         // Les gains sont bornés ±18 dB par l'APVTS (le moteur clampe ±24 défensivement).
         // L'index du Choice de slope (0=Off,1=12,2=24) est passé tel quel au moteur.
-        m_engine.setEqOn (ch, m_pEqOn[i]->load() > 0.5f);
-        m_engine.setEqHpf(ch, m_pEqHpfFreq[i]->load(),
-                              juce::roundToInt(m_pEqHpfSlope[i]->load()));
-        m_engine.setEqLF (ch, m_pEqLfFreq[i]->load(), m_pEqLfGain[i]->load(),
-                              m_pEqLfQ[i]->load(), m_pEqLfShelf[i]->load() > 0.5f);
-        m_engine.setEqLMF(ch, m_pEqLmfFreq[i]->load(), m_pEqLmfGain[i]->load(),
-                              m_pEqLmfQ[i]->load());
-        m_engine.setEqHMF(ch, m_pEqHmfFreq[i]->load(), m_pEqHmfGain[i]->load(),
-                              m_pEqHmfQ[i]->load());
-        m_engine.setEqHF (ch, m_pEqHfFreq[i]->load(), m_pEqHfGain[i]->load(),
-                              m_pEqHfQ[i]->load(), m_pEqHfShelf[i]->load() > 0.5f);
-        m_engine.setEqLpf(ch, m_pEqLpfFreq[i]->load(),
-                              juce::roundToInt(m_pEqLpfSlope[i]->load()));
+        pushEq(ch, i);
+
+        // GATE + COMP (PHASE 4c). Stores scalaires + détection de changement des
+        // temps côté moteur -> RT-safe. Hystérésis du gate fixée (3 dB).
+        m_engine.setGateOn(ch, m_pGateOn[i]->load() > 0.5f);
+        m_engine.setGate(ch, m_pGateThresh[i]->load(), m_pGateRange[i]->load(),
+                         m_pGateRatio[i]->load(), m_pGateAttack[i]->load(),
+                         m_pGateHold[i]->load(), m_pGateRelease[i]->load(),
+                         /*hysteresisDb*/ 3.0f);
+        m_engine.setCompOn(ch, m_pCompOn[i]->load() > 0.5f);
+        m_engine.setComp(ch, m_pCompThresh[i]->load(), m_pCompRatio[i]->load(),
+                         m_pCompAttack[i]->load(), m_pCompRelease[i]->load(),
+                         m_pCompKnee[i]->load(), m_pCompMakeup[i]->load());
+
+        // VOICE DE-NOISE (PHASE 4d). Estimation de bruit automatique (pas de Learn).
+        m_engine.setVoiceOn(ch, m_pDnOn[i]->load() > 0.5f);
+        m_engine.setVoiceParams(ch, m_pDnThreshold[i]->load(),
+                                m_pDnReduction[i]->load(), m_pDnSmoothing[i]->load());
+        m_engine.setVoiceLink(ch, m_pDnStereoLink[i]->load() > 0.5f);
+    }
+
+    // ── PAIRE STÉRÉO LIÉE : la voie partenaire (droite) est pilotée par la voie
+    // maître (gauche) -> les deux bougent comme UNE seule voie stéréo. On recopie
+    // sur la partenaire l'EQ + tous les réglages de mix de la maître (trim, mode,
+    // group, weight, override, fader, mute, solo), et on PANORAMISE la paire en dur
+    // L/R (maître = gauche, partenaire = droite) pour préserver l'image stéréo.
+    // (Gate/comp/denoise sont déjà mutualisés par le moteur.) Appairage glouton.
+    {
+        int c = 0;
+        while (c < numCh)
+        {
+            if (m_pDnStereoLink[static_cast<std::size_t>(c)]->load() > 0.5f && c + 1 < numCh)
+            {
+                const auto s = static_cast<std::size_t>(c);
+                const int  d = c + 1;
+                pushEq(d, s);   // EQ identique
+
+                m_engine.setTrimDb (d, m_pTrim[s]->load());
+                int modeIdx = juce::roundToInt(m_pMode[s]->load());
+                if (! automixOn && modeIdx == 0) modeIdx = 1;
+                m_engine.setMode(d, static_cast<mixme::dsp::ConsoleEngine::ChannelMode>(modeIdx));
+                m_engine.setGroup   (d, mapGroupChoiceToEngine(juce::roundToInt(m_pGroup[s]->load())));
+                m_engine.setWeightDb(d, m_pWeight[s]->load());
+                m_engine.setOverride(d, m_pOverride[s]->load() > 0.5f);
+                m_engine.setFaderDb (d, m_pFader[s]->load());
+                m_engine.setMute    (d, m_pMute[s]->load() > 0.5f);
+                m_engine.setSolo    (d, m_pSolo[s]->load() > 0.5f);
+                // Panoramique en dur : maître = full L, partenaire = full R.
+                m_engine.setPan(c, -1.0f);
+                m_engine.setPan(d, +1.0f);
+
+                c += 2;
+            }
+            else
+                c += 1;
+        }
     }
 
     // ── Globaux ──────────────────────────────────────────────────────────────
@@ -261,6 +363,10 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     m_engine.setGroupOverride(0, m_pGroupOverrideA->load() > 0.5f);
     m_engine.setGroupOverride(1, m_pGroupOverrideB->load() > 0.5f);
     m_engine.setGroupOverride(2, m_pGroupOverrideC->load() > 0.5f);
+
+    // Moteur voice de-noise global (ON/OFF). Le changement de latence est déclaré
+    // à l'hôte par parameterChanged (message thread) ; ici on aligne le moteur.
+    m_engine.setDenoiseEnabled(m_pDnEnable->load() > 0.5f);
 
     // setTimes uniquement si attack/release a changé (évite recalcul exp inutile).
     const float atk = m_pAttackMs->load();
@@ -345,6 +451,9 @@ void ConsoleAudioProcessor::publishVisualisation() noexcept
         const auto i = static_cast<std::size_t>(ch);
         m_chMeterDb[i].store(m_engine.getChannelLevelDb(ch), std::memory_order_relaxed);
         m_chAutomixGainDb[i].store(m_engine.getAutomixGainDb(ch), std::memory_order_relaxed);
+        m_gateGrDb[i].store(m_engine.getGateReductionDb(ch), std::memory_order_relaxed);
+        m_compGrDb[i].store(m_engine.getCompReductionDb(ch), std::memory_order_relaxed);
+        m_dnGrDb[i].store(m_engine.getDenoiseReductionDb(ch), std::memory_order_relaxed);
     }
 
     // Canaux inactifs : valeurs neutres (-100 dB mètre, 0 dB gain).
@@ -353,6 +462,9 @@ void ConsoleAudioProcessor::publishVisualisation() noexcept
         const auto i = static_cast<std::size_t>(ch);
         m_chMeterDb[i].store(-100.0f, std::memory_order_relaxed);
         m_chAutomixGainDb[i].store(0.0f, std::memory_order_relaxed);
+        m_gateGrDb[i].store(0.0f, std::memory_order_relaxed);
+        m_compGrDb[i].store(0.0f, std::memory_order_relaxed);
+        m_dnGrDb[i].store(0.0f, std::memory_order_relaxed);
     }
 
     for (int g = 0; g < kNumGroups; ++g)
@@ -374,6 +486,9 @@ void ConsoleAudioProcessor::publishNeutralVisualisation() noexcept
         const auto i = static_cast<std::size_t>(ch);
         m_chMeterDb[i].store(-100.0f, std::memory_order_relaxed);
         m_chAutomixGainDb[i].store(0.0f, std::memory_order_relaxed);
+        m_gateGrDb[i].store(0.0f, std::memory_order_relaxed);
+        m_compGrDb[i].store(0.0f, std::memory_order_relaxed);
+        m_dnGrDb[i].store(0.0f, std::memory_order_relaxed);
     }
 
     for (int g = 0; g < kNumGroups; ++g)

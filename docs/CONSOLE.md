@@ -4,7 +4,7 @@
 > Il est volontairement complet : la mémoire locale de Claude (`~/.claude/...`) ne voyage
 > PAS d'une machine à l'autre — tout l'état utile est donc consigné ICI, dans le repo.
 
-Dernière mise à jour : 2026-06-20.
+Dernière mise à jour : 2026-06-20 (Ph4d voice de-noise : MCRA-lite + stéréo lié EQ/gate/comp + fix son qui coupe).
 
 ---
 
@@ -66,7 +66,12 @@ Mute = silence hors calcul.
   NON-override sont duckés à 0 (façon « solo de groupe »). N'affecte pas les sommes.
 
 ### Solo / master
-soloFactor (hard 0/1), master stéréo (pan equal-power, masterGain, masterMute), mètres.
+soloFactor (hard 0/1). Le MASTER est le **mix global** (somme pannée equal-power des
+voies) : `masterGain`/`masterMute` s'appliquent à CE mix (bus master stéréo optionnel),
+**PAS aux sorties par canal** (qui restent indépendantes). Le **vu-mètre master**
+(`getMasterLevelDb`) est calculé EN PERMANENCE — même quand l'hôte ne route pas le bus
+master — via un scratch interne (`m_masterScratchL/R`, alloué en prepare) : le mètre
+affiche donc toujours le niveau du mix et suit le fader/mute master.
 
 ### Signature de traitement (C-pure, headless)
 ```cpp
@@ -117,6 +122,93 @@ puis FFT 2048 (Hann, overlap 50%, lissée) côté `EqEditorComponent` (au timer,
 
 ---
 
+## 4bis. GATE + COMPRESSEUR (PHASE 4c) + VOICE DE-NOISE (PHASE 4d) par canal
+
+Traitements de dynamique/nettoyage par voie, headless et RT-safe, insérés dans la
+cascade APRÈS l'EQ et AVANT la détection automix :
+
+```
+trim → EQ → VOICE DE-NOISE → GATE → COMP → [détection automix] → fader → pan → master
+```
+
+Le signal traité est celui détecté par l'automix ET sorti. Le gate et le comp se
+bypassent au bit près quand ils sont OFF (défauts OFF). Le voice de-noise est
+DÉSACTIVÉ globalement par défaut (0 latence).
+
+### `ChannelDynamics` (`source/dsp/ChannelDynamics.h/.cpp`) — gate + comp
+Feed-forward en **domaine log (dB)**, d'après la conception de référence de
+Giannoulis, Massberg & Reiss (« Digital Dynamic Range Compressor Design », JAES
+2012) : niveau instantané `20·log10(|x|)` → gain-computer statique → lissage
+attack/release du GAIN (détecteur « decoupled »).
+- **GATE** = expandeur vers le bas : seuil, range (atténuation max), ratio (pente),
+  attack/hold/release, **hystérésis** 3 dB fixe (anti-chattering) + **hold**.
+- **COMP** = soft-knee : seuil, ratio, attack, release, knee, makeup gain.
+- Getters mètres : `getGateReductionDb()`, `getCompReductionDb()` (dB ≥ 0).
+
+### `VoiceDenoiser` (`source/dsp/VoiceDenoiser.h/.cpp`) — voice de-noise STFT
+Réduction de bruit **spectrale par STFT**, inspirée du module **Voice De-noise**
+d'iZotope RX (≠ Spectral De-noise de post-prod) : pensée pour les MICROS/VOIX, le
+bruit est estimé **automatiquement et en continu** (PAS de « Learn »).
+- **STFT** : FFT 1024 (`Fft.h`, radix-2 headless), fenêtre SINUS analyse+synthèse,
+  recouvrement 50 % → WOLA à **reconstruction parfaite** (off = entrée retardée,
+  sans coloration). Latence = `kLatencySamples` (= 1024 ≈ 21 ms @48k), vérifiée par
+  test (réponse impulsionnelle).
+- **Estimation de bruit aveugle PRÉSENCE-AWARE** : MCRA-lite (Minimum Controlled
+  Recursive Averaging, Cohen 2002, simplifié). Un minimum glissant (2 sous-fenêtres,
+  ~2 s) sert de PLANCHER de référence ; si la puissance courante d'un bin est bien
+  au-dessus (`> kPresenceRatio`), le signal est jugé PRÉSENT et l'estimation de bruit
+  est **gelée** (montée lente/descente rapide sinon, seed = 0). → ça ne « mange » PAS
+  le contenu soutenu (musique évolutive, voyelles tenues), contrairement au pur
+  minimum statistics qui se verrouillait sur tout signal sans creux et coupait le son
+  au bout de quelques secondes. Aucun apprentissage requis. (NB : un sinus
+  rigoureusement CONSTANT à vie reste légitimement atténué — c'est un denoiser de voix.)
+- **Gain par bin** : a priori SNR par approche DECISION-DIRECTED (Ephraim & Malah,
+  1984) → gain de Wiener `ξ/(1+ξ)` (anti « musical noise »), borné par un plancher
+  spectral (Berouti) = `Reduction` dB. `Threshold` = sensibilité (oversubtraction),
+  `Smoothing` = lissage du gain (temporel via α + fréquentiel 3 points).
+- Buffers sur le **tas** (`std::vector` alloués en prepare) : zéro alloc RT, et
+  ConsoleEngine (64 voies) ne déborde pas la pile.
+- **STÉRÉO LIÉ** (`setLinked`/`processSampleStereo`) : traite une PAIRE L/R avec UN
+  SEUL masque de gain calculé sur l'énergie combinée `|L|²+|R|²` et appliqué
+  identiquement aux deux → image stéréo préservée, **plus de pompage L/R** (le
+  défaut du denoise per-canal naïf). Buffers R dédiés (`m_inFifoR…`).
+- Getters : `getReductionDb()`, `hasProfile()`, `getLatencySamples()`.
+
+### STÉRÉO LIÉ (`ST LINK`) — denoise + gate/comp + EQ
+Un seul toggle par voie (`dnStereoLink`/`ConsoleEngine::setVoiceLink`) apparie la voie
+avec la SUIVANTE (appairage glouton gauche→droite) et rend tout le traitement cohérent
+L/R :
+- **Denoise** : masque de gain commun (ci-dessus).
+- **Gate + Comp** : `ChannelDynamics::processStereoSample` — détection commune sur
+  `max(|L|,|R|)`, un seul gain appliqué aux deux (pas de pompage de la dynamique).
+- **EQ** : la voie partenaire hérite des paramètres EQ de la voie maître (miroir
+  poussé par le Processor) → coefficients identiques L/R. L'EQ étant linéaire, des
+  paramètres identiques suffisent à préserver l'image.
+
+> **Cascade en 3 passes** (ConsoleEngine Étape 1) : 1a trim+EQ (par voie, EQ partenaire
+> miroir), 1b denoise (mono OU paire liée), 1c gate/comp + détection automix (mono OU
+> paire liée). Le découpage est nécessaire car le traitement stéréo a besoin des DEUX
+> canaux d'une paire en même temps. Ordre per-sample préservé.
+
+### Intégration `ConsoleEngine`
+Membres `VoiceDenoiser voice` + `ChannelDynamics dynamics` par `Channel`. Le voice
+de-noise est activé GLOBALEMENT (`setDenoiseEnabled`, drive la latence). Setters
+délégués : `setGateOn/setGate`, `setCompOn/setComp`, `setVoiceOn/setVoiceParams`.
+Mètres : `getGateReductionDb(ch)`, `getCompReductionDb(ch)`, `getDenoiseReductionDb(ch)`,
+`getDenoiseLatencySamples()`.
+
+### Tests
+`tests/ChannelDynamicsTests.cpp` (gain statique comp, gate ouvert/fermé/hold,
+makeup, intégration) + `tests/VoiceDenoiserTests.cpp` (FFT forward/inverse +
+spectres connus ; reconstruction WOLA = entrée retardée, latence mesurée = 1024 ;
+bruit auto-estimé atténué ; signal fort préservé ; **stéréo lié : R reste 0.5·L en
+sortie si 0.5·L en entrée → anti-pompage prouvé, pour le denoise ET le gate/comp**).
++ `tests/StressLongRunTests.cpp` [stress] : 5 min de traitement — **musique évolutive
+PRÉSERVÉE** (≈−2 dB, ≠ effondrement au plancher de l'ancien estimateur), pas de NaN/Inf
+sur entrées pathologiques (silence/DC/clip). `dsp_tests` 100 % vert (162 cas).
+
+---
+
 ## 5. Couche plugin — `source/console/`
 - `ConsoleParameterIDs.h` — IDs centralisés. Params par canal via `chParam(ch,"suffix")` →
   `"ch<N>_<suffix>"`. Globaux en `constexpr` (namespace `mixme::console::params`).
@@ -124,14 +216,20 @@ puis FFT 2048 (Hann, overlap 50%, lissée) côté `EqEditorComponent` (au timer,
 - `ConsoleProcessor.h/.cpp` — `ConsoleAudioProcessor` : APVTS + une instance `ConsoleEngine`,
   bus, routage, state, mirrors atomiques de visu, FIFO spectre.
 
-### Paramètres (~1803 au total = 11 globaux + 28/canal × 64)
-- **Globaux (11)** : `masterGain`, `masterMute`, `automixOn` (param conservé mais SANS bouton
-  UI — voir §6), `attackMs`, `releaseMs`, `groupMuteA/B/C`, `groupOverrideA/B/C`.
-- **Par canal (28)** : mix de base (9) = `trim`, `mode` (Choice Auto/Man/Mute),
+### Paramètres (~3020 au total = 12 globaux + 47/canal × 64)
+- **Globaux (12)** : `masterGain`, `masterMute`, `automixOn` (param conservé mais SANS bouton
+  UI — voir §6), `attackMs`, `releaseMs`, `groupMuteA/B/C`, `groupOverrideA/B/C`,
+  `dnEnable` (moteur voice de-noise global → latence, déf OFF).
+- **Par canal (47)** : mix de base (9) = `trim`, `mode` (Choice Auto/Man/Mute),
   `group` (Choice None/A/B/C), `weight`, `override`, `fader`, `pan`, `mute`, `solo` ;
   EQ (19) = `eqOn`, `eqHpfFreq`, `eqHpfSlope` (Choice Off/12/24), `eqLfFreq/eqLfGain/eqLfQ/
   eqLfShelf`, `eqLmfFreq/Gain/Q`, `eqHmfFreq/Gain/Q`, `eqHfFreq/Gain/Q/eqHfShelf`,
-  `eqLpfFreq`, `eqLpfSlope`. Gains EQ bornés ±18 dB (moteur clampe ±24). Fréquences en skew log.
+  `eqLpfFreq`, `eqLpfSlope` ;
+  GATE (7) = `gateOn`, `gateThresh`, `gateRange`, `gateRatio`, `gateAttack`, `gateHold`,
+  `gateRelease` ; COMP (7) = `compOn`, `compThresh`, `compRatio`, `compAttack`,
+  `compRelease`, `compKnee`, `compMakeup` ; VOICE DE-NOISE (5) = `dnOn`, `dnThreshold`,
+  `dnReduction`, `dnSmoothing`, `dnStereoLink` (appaire la voie avec ch+1, masque commun).
+  Gains EQ bornés ±18 dB (moteur clampe ±24). Fréquences en skew log.
 
 ### Bus
 Entrée « Channels » (1..64), sortie « Channels » (autant), sortie « Master » stéréo
@@ -152,7 +250,13 @@ spectre. Mirrors : `getChMeterDb(ch)`, `getChAutomixGainDb(ch)`, `getNomCount(g)
 - `ConsoleLookAndFeel.h/.cpp` — thème broadcast sombre (vert/rouge/orange, **aucun blanc**),
   vu-mètres dégradés, sliders « boule » (`componentID "eqslider"`), styles boutons.
 - `ChannelStripComponent.h/.cpp` — une tranche, attachée aux params d'un canal (rebind au
-  changement de layer). Clic en-tête → sélectionne la voie (callback `onSelect`).
+  changement de layer). Clic en-tête → sélectionne la voie (callback `onSelect`). Bouton
+  **LINK** (param `dnStereoLink`) = stéréo lié avec la voie suivante ; `setMergedPair(bool)`
+  fusionne l'affichage (nom « CH n/n+1 », pan masqué).
+- **Fusion stéréo** (ConsoleEditor) : une voie maître LINK occupe 2 emplacements (tranche
+  double largeur), sa partenaire est masquée ; le Processor recopie sur la partenaire l'EQ +
+  tous les réglages de mix de la maître et panoramise la paire en dur L/R. Re-layout
+  automatique au timer quand un LINK change (`channelLinkOn` / `m_lastLinkMask`).
 - `EqEditorComponent.h/.cpp` — vue Dyn/EQ : courbe (somme des magnitudes biquad) + 6 nœuds
   boules draggables (HPF bleu / LF vert / LMF lime / HMF orange / HF rouge / LPF violet ;
   drag freq/gain, molette=Q, double-clic HPF/LPF=pente) + bande de sliders 6 étages (toggles
@@ -160,12 +264,20 @@ spectre. Mirrors : `getChMeterDb(ch)`, `getChAutomixGainDb(ch)`, `getNomCount(g)
 - `ConsoleEditor.h/.cpp` — éditeur principal + Timer 30 Hz (lit les mirrors, jamais de DSP/lock).
 
 ### Disposition ACTUELLE (après simplification demandée par l'utilisateur)
-- **Top bar** : `PRESET` (cosmétique) · `CLR SOLO` (fonctionnel) · toggle **[ Mixme | Dyn/EQ ]**
-  (bascule de vue) · wordmark `MIXME`. (Supprimés : TALK, onglets Mixer/Channel/Show/Patch/
-  Setup, sélecteur de canal, horloge.)
+- **Top bar** : `PRESET` (cosmétique) · `CLR SOLO` (fonctionnel) · onglets de vue
+  **[ Mixme | EQ | Gate/Comp | Denoise ]** · wordmark `MIXME`.
 - **PAS de panneau gauche** (supprimé : MIXME AUTOMIX ON/OFF, USER, MUTES). Les 16 tranches
   s'étalent jusqu'au master.
-- **Zone centrale** : 16 `ChannelStripComponent` (vue Mixme) OU `EqEditorComponent` (vue Dyn/EQ).
+- **Zone centrale** : 16 `ChannelStripComponent` (vue Mixme) OU `EqEditorComponent` (vue EQ)
+  OU `DynamicsEditorComponent` (vue Gate/Comp) OU `DenoiseEditorComponent` (vue Denoise).
+  Les vues EQ/Gate-Comp/Denoise agissent sur la VOIE SÉLECTIONNÉE (clic en-tête de tranche).
+  - `DynamicsEditorComponent` : 2 sections (GATE / COMP), knobs attachés APVTS, courbe de
+    transfert du compresseur + vu-mètres de réduction de gain (mirrors `getGateReductionDb`/
+    `getCompReductionDb`).
+  - `DenoiseEditorComponent` : VOICE DE-NOISE. Toggle global `ENGINE ON` (param `dnEnable`,
+    drive la latence) + `ON` + `ST LINK` (stéréo, param `dnStereoLink`) par voie + knobs
+    Threshold/Reduction/Smoothing + panneau d'info + vu-mètre de réduction (mirror
+    `getDenoiseReductionDb`). Estimation auto -> pas de Learn.
 - **Master** : fader (`masterGain`) + MUTE (`masterMute`) + double vu-mètre.
 - **Panneau droit** : **MUTE OVERRIDE a/b/c** (pastille groupe + M rouge/O orange, attachés à
   `groupMuteA/B/C` / `groupOverrideA/B/C`) + **LAYERS** (CH 1-16 / 17-32 / 33-48 / 49-64
@@ -184,7 +296,7 @@ juste après le clone, aucune récupération manuelle. (GPLv3 Tracktion, redistr
 cmake -B build                                              # configure (FetchContent JUCE 7.0.12)
 cmake --build build --config Debug --target MixMeConsole    # VST3 + Standalone(dev)
 cmake --build build --config Debug --target dsp_tests       # tests
-ctest --test-dir build -C Debug                             # 141 tests (doivent être verts)
+ctest --test-dir build -C Debug                             # 155 cas dsp_tests (doivent être verts)
 "./pluginval.exe" --strictness-level 10 --validate "build/MixMeConsole_artefacts/Debug/VST3/MixMeConsole.vst3"
 ```
 
@@ -199,11 +311,18 @@ le met PAS à jour (il reste périmé). **Toujours tuer le process AVANT de rebu
 ---
 
 ## 8. État d'avancement (console)
-**FAIT et validé** (141 tests dsp_tests verts, RT CONFORME à chaque couche, pluginval s10 SUCCESS) :
+**FAIT et validé** (155 tests dsp_tests verts, RT CONFORME à chaque couche, pluginval s10 SUCCESS) :
 - Ph1 `ConsoleEngine` (multi-canal synchrone) · Ph2 plugin `MixMeConsole` (bus, params, state) ·
   Ph3 UI (LookAndFeel, strips, éditeur, layers, mirrors) ·
   Ph4a masters de groupe (MUTE OVERRIDE a/b/c) ·
   Ph4b EQ PRO 6 étages + analyseur de spectre + UI Dyn/EQ ·
+  Ph4c GATE + COMP (`ChannelDynamics`) + onglet UI Gate/Comp (voir §4bis) ·
+  Ph4d VOICE DE-NOISE STFT (`VoiceDenoiser` : estimateur MCRA-lite présence-aware +
+  Wiener decision-directed, `Fft.h`) + onglet UI Denoise. **Le denoise multibande « Live »
+  initial a été REMPLACÉ par le voice de-noise** (l'ancien `ChannelDenoiser` supprimé) ·
+  **STÉRÉO LIÉ (`ST LINK`)** : denoise + gate/comp (détection commune) + EQ (miroir) cohérents
+  L/R sur une paire → plus de pompage stéréo · **Fix « le son coupe sur de la musique »** :
+  l'estimateur ne verrouille plus sur le contenu soutenu (voir §4bis) ·
   Simplification UI (top bar, suppression panneau gauche, panneau droit).
 
 **À FAIRE (suite Phase 4) :**

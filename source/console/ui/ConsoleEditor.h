@@ -6,6 +6,8 @@
 #include "ConsoleLookAndFeel.h"
 #include "ChannelStripComponent.h"
 #include "EqEditorComponent.h"
+#include "DynamicsEditorComponent.h"
+#include "DenoiseEditorComponent.h"
 #include "../ConsoleProcessor.h"
 
 // =============================================================================
@@ -68,6 +70,9 @@ private:
     // Met à jour le bouton CLEAR SOLO (rouge si anySolo).
     void updateClearSoloButton();
 
+    // true si le LINK stéréo de la voie globale est actif (lecture APVTS).
+    [[nodiscard]] bool channelLinkOn(int globalChannel) const;
+
     // Change le canal sélectionné et met à jour le highlight des strips + EqEditor.
     void selectChannel(int globalChannel);
 
@@ -80,8 +85,11 @@ private:
     int m_layerOffset    { 0 };          // 0=CH1-16, 16=CH17-32, etc.
     int m_selectedChannel{ 0 };          // canal sélectionné (0..63), défaut 0
 
-    // Mode de vue courante (0=Mixme/strips, 1=Dyn/EQ)
+    // Mode de vue courante (0=Mixme/strips, 1=Dyn/EQ, 2=Gate/Comp, 3=Denoise)
     int m_currentMode { 0 };
+
+    // Masque des états LINK du layer courant (re-layout de fusion sur changement).
+    int m_lastLinkMask { -1 };
 
     ConsoleLookAndFeel m_laf;
 
@@ -93,20 +101,25 @@ private:
     juce::TextButton m_clearSoloBtn;
     juce::TextButton m_viewMixmeBtn;   // bascule vers vue strips
     juce::TextButton m_viewDynEQBtn;   // bascule vers vue EQ
+    juce::TextButton m_viewDynBtn;     // bascule vers vue Gate/Comp
+    juce::TextButton m_viewDenoiseBtn; // bascule vers vue Denoise
     juce::Label      m_logoLabel;
 
     // ── STRIPS ────────────────────────────────────────────────────────────────
     juce::Component  m_stripsArea;
     std::array<std::unique_ptr<ChannelStripComponent>, kNumStrips> m_strips;
 
-    // ── EQ EDITOR ─────────────────────────────────────────────────────────────
-    std::unique_ptr<EqEditorComponent> m_eqEditor;
+    // ── EQ / DYN / DENOISE EDITORS (vues alternatives) ───────────────────────
+    std::unique_ptr<EqEditorComponent>       m_eqEditor;
+    std::unique_ptr<DynamicsEditorComponent> m_dynEditor;
+    std::unique_ptr<DenoiseEditorComponent>  m_denoiseEditor;
 
     // ── MASTER ────────────────────────────────────────────────────────────────
     juce::Component  m_masterPanel;
     juce::Label      m_masterTitle;
     juce::TextButton m_masterMuteBtn;
-    juce::Label      m_masterValueLabel;
+    juce::Label      m_masterValueLabel;   // valeur du FADER (consigne)
+    juce::Label      m_masterMeterLabel;   // niveau de SORTIE temps réel (dB)
     juce::Slider     m_masterFaderSlider;
     // Vu-mètre master (L et R, dessiné dans paint() du masterPanel)
     float m_masterMeterDb { -100.0f };

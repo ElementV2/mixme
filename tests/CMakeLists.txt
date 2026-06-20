@@ -33,6 +33,8 @@ set(MIXME_DSP_SOURCES
     ${CMAKE_SOURCE_DIR}/source/dsp/AutomixEngine.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/AutomixBus.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/ConsoleEngine.cpp
+    ${CMAKE_SOURCE_DIR}/source/dsp/ChannelDynamics.cpp
+    ${CMAKE_SOURCE_DIR}/source/dsp/VoiceDenoiser.cpp
 )
 
 # ── Exécutable de tests ──────────────────────────────────────────────────────
@@ -48,6 +50,9 @@ add_executable(dsp_tests
     RegressionTests.cpp
     AutomixChannelModeTests.cpp
     ConsoleEngineTests.cpp
+    ChannelDynamicsTests.cpp
+    VoiceDenoiserTests.cpp
+    StressLongRunTests.cpp
     ${MIXME_DSP_SOURCES}
 )
 

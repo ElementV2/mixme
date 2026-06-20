@@ -29,7 +29,8 @@
 
 namespace mixme::console {
 
-class ConsoleAudioProcessor final : public juce::AudioProcessor
+class ConsoleAudioProcessor final : public juce::AudioProcessor,
+                                    private juce::AudioProcessorValueTreeState::Listener
 {
 public:
     ConsoleAudioProcessor();
@@ -84,6 +85,23 @@ public:
     {
         if (ch < 0 || ch >= kMaxCh) return 0.0f;
         return m_chAutomixGainDb[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
+    }
+
+    // Réductions de gain courantes (dB ≥ 0) pour les vu-mètres dyn/denoise UI.
+    [[nodiscard]] float getGateReductionDb(int ch) const noexcept
+    {
+        if (ch < 0 || ch >= kMaxCh) return 0.0f;
+        return m_gateGrDb[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] float getCompReductionDb(int ch) const noexcept
+    {
+        if (ch < 0 || ch >= kMaxCh) return 0.0f;
+        return m_compGrDb[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
+    }
+    [[nodiscard]] float getDenoiseReductionDb(int ch) const noexcept
+    {
+        if (ch < 0 || ch >= kMaxCh) return 0.0f;
+        return m_dnGrDb[static_cast<std::size_t>(ch)].load(std::memory_order_relaxed);
     }
 
     [[nodiscard]] int getNomCount(int group) const noexcept
@@ -142,6 +160,10 @@ private:
     static BusesProperties buildBusesProperties();
     void cacheParameterPointers();
 
+    // ── Latence du mode Studio (spectral) : déclarée à l'hôte sur changement du
+    //   paramètre global dnStudio (message thread via APVTS listener). ──────────
+    void parameterChanged(const juce::String& paramID, float newValue) override;
+
     // ── Publication des mirrors de visualisation (audio thread, RT-safe) ─────
     void publishVisualisation() noexcept;        // snapshot getters moteur -> atomics
     void publishNeutralVisualisation() noexcept; // valeurs neutres (cas dégénéré)
@@ -199,6 +221,30 @@ private:
     std::array<std::atomic<float>*, kMaxCh> m_pEqLpfFreq  {};
     std::array<std::atomic<float>*, kMaxCh> m_pEqLpfSlope {};
 
+    // GATE + COMP par canal (PHASE 4c). Lecture RT-safe (stores scalaires moteur).
+    std::array<std::atomic<float>*, kMaxCh> m_pGateOn      {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateThresh  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateRange   {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateRatio   {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateAttack  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateHold    {};
+    std::array<std::atomic<float>*, kMaxCh> m_pGateRelease {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompOn      {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompThresh  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompRatio   {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompAttack  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompRelease {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompKnee    {};
+    std::array<std::atomic<float>*, kMaxCh> m_pCompMakeup  {};
+
+    // VOICE DE-NOISE par canal (PHASE 4d) : 4 params/canal + 1 global (enable).
+    std::array<std::atomic<float>*, kMaxCh> m_pDnOn         {};
+    std::array<std::atomic<float>*, kMaxCh> m_pDnThreshold  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pDnReduction  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pDnSmoothing  {};
+    std::array<std::atomic<float>*, kMaxCh> m_pDnStereoLink {};
+    std::atomic<float>* m_pDnEnable { nullptr };
+
     // GLOBAUX.
     std::atomic<float>* m_pMasterGain { nullptr };
     std::atomic<float>* m_pMasterMute { nullptr };
@@ -236,6 +282,11 @@ private:
     // au repos : -100 dB (mètres), 0 dB (gain), 0 (NOM), false (solo).
     std::array<std::atomic<float>, kMaxCh> m_chMeterDb       {};
     std::array<std::atomic<float>, kMaxCh> m_chAutomixGainDb {};
+
+    // Mirrors de réduction de gain (dB ≥ 0) pour les vu-mètres dyn/denoise UI.
+    std::array<std::atomic<float>, kMaxCh> m_gateGrDb {};
+    std::array<std::atomic<float>, kMaxCh> m_compGrDb {};
+    std::array<std::atomic<float>, kMaxCh> m_dnGrDb   {};
     std::array<std::atomic<int>,   kNumGroups> m_nomCount    {};
     std::atomic<float> m_masterMeterDb { -100.0f };
     std::atomic<bool>  m_anySolo       { false };

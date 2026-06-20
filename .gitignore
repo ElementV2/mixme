@@ -60,3 +60,6 @@ desktop.ini
 .claude/todos/
 .claude/statsig/
 .claude/projects/
+
+# Dossier de livraison (artefacts de build, hors repo)
+dist/

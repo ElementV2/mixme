@@ -4,8 +4,11 @@
 #include "LevelDetector.h"
 #include "GainSmoother.h"
 #include "Biquad.h"
+#include "ChannelDynamics.h"
+#include "VoiceDenoiser.h"
 
 #include <array>
+#include <vector>
 
 // =============================================================================
 // ConsoleEngine — console d'automixage MULTI-CANAL synchrone (jusqu'à 64 voies
@@ -184,6 +187,45 @@ public:
     /// slope hors plage -> clampé. Pose dirty si changement.
     void setEqLpf(int ch, float freq, int slope) noexcept;
 
+    // ── Dynamique par voie : GATE + COMPRESSEUR (ChannelDynamics) ─────────────
+    // Cascade APRÈS l'EQ et le denoise, AVANT la détection automix : le signal
+    // gaté/compressé est celui détecté ET sorti. Setters RT-safe (délèguent aux
+    // setters à détection de changement de ChannelDynamics).
+
+    void setGateOn(int ch, bool on) noexcept;
+    void setGate(int ch, float thresholdDb, float rangeDb, float ratio,
+                 float attackMs, float holdMs, float releaseMs,
+                 float hysteresisDb) noexcept;
+    void setCompOn(int ch, bool on) noexcept;
+    void setComp(int ch, float thresholdDb, float ratio, float attackMs,
+                 float releaseMs, float kneeDb, float makeupDb) noexcept;
+
+    // ── VOICE DE-NOISE par voie (STFT, VoiceDenoiser) ──────────────────────
+    // Cascade APRÈS l'EQ, AVANT le gate. Moteur DÉSACTIVABLE globalement (latence
+    // opt-in, CLAUDE.md §1.2) : quand le denoise global est actif, le chemin de
+    // CHAQUE voie passe par le VoiceDenoiser (latence kLatencySamples déclarée
+    // à l'hôte par le Processor) ; sinon le denoise est entièrement bypassé (0 lat).
+
+    /// Active/désactive globalement le moteur denoise (et donc la latence).
+    void setDenoiseEnabled(bool on) noexcept { m_denoiseEnabled = on; }
+    [[nodiscard]] bool getDenoiseEnabled() const noexcept { return m_denoiseEnabled; }
+
+    /// Latence (échantillons) du chemin denoise courant : kLatencySamples si le
+    /// moteur global est actif, 0 sinon. Lu par le Processor pour setLatencySamples.
+    [[nodiscard]] int getDenoiseLatencySamples() const noexcept
+    {
+        return m_denoiseEnabled ? VoiceDenoiser::kLatencySamples : 0;
+    }
+
+    void setVoiceOn(int ch, bool on) noexcept;
+    void setVoiceParams(int ch, float thresholdDb, float reductionDb,
+                        float smoothing) noexcept;
+
+    /// STÉRÉO LIÉ : quand `on`, la voie ch est appairée avec ch+1 pour le denoise
+    /// (masque de gain commun L/R, image stéréo préservée). Le denoise de la voie
+    /// ch+1 est alors piloté par celui de ch. RT-safe (store scalaire).
+    void setVoiceLink(int ch, bool on) noexcept;
+
     // ── Masters de GROUPE (panneau MUTE OVERRIDE de la console, PHASE 4a) ──────
     // g ∈ {0=a, 1=b, 2=c}. Setters RT-safe (stores scalaires bool, g borné).
 
@@ -242,6 +284,30 @@ public:
     [[nodiscard]] bool isAnySolo() const noexcept { return m_anySolo; }
 
     [[nodiscard]] int getNumChannels() const noexcept { return m_numChannels; }
+
+    // ── Mètres de dynamique / denoise (lecture UI, dB POSITIF de réduction) ───
+
+    /// Réduction de gain du GATE de la voie ch (dB ≥ 0). 0 si index invalide.
+    [[nodiscard]] float getGateReductionDb(int ch) const noexcept
+    {
+        return indexValid(ch) ? m_channels[static_cast<size_t>(ch)].dynamics.getGateReductionDb()
+                              : 0.0f;
+    }
+
+    /// Réduction de gain du COMPRESSEUR de la voie ch (dB ≥ 0). 0 si invalide.
+    [[nodiscard]] float getCompReductionDb(int ch) const noexcept
+    {
+        return indexValid(ch) ? m_channels[static_cast<size_t>(ch)].dynamics.getCompReductionDb()
+                              : 0.0f;
+    }
+
+    /// Réduction moyenne du VOICE DE-NOISE de la voie ch (dB ≥ 0). 0 si invalide
+    /// ou moteur global désactivé.
+    [[nodiscard]] float getDenoiseReductionDb(int ch) const noexcept
+    {
+        if (!indexValid(ch) || !m_denoiseEnabled) return 0.0f;
+        return m_channels[static_cast<size_t>(ch)].voice.getReductionDb();
+    }
 
 private:
     /// EQ PRO d'une voie : cascade HPF -> LF -> LMF -> HMF -> HF -> LPF, jusqu'à 8
@@ -313,6 +379,7 @@ private:
         float       pan       {  0.0f };               ///< -1..+1 (0 = centre)
         bool        mute      { false };
         bool        solo      { false };
+        bool        voiceLink { false };               ///< denoise stéréo lié avec ch+1
         int         nomLimit  { kAutoNomLimit };       ///< micros pleins avant NOM
 
         // États internes / lecture.
@@ -322,7 +389,9 @@ private:
         // Travail intra-bloc (rempli en début de processBlock, borné, pas d'alloc).
         float weightedPower { 0.0f };          ///< wp_i du bloc courant (puissance)
 
-        ChannelEq     eq;                      ///< EQ 4 bandes par voie (PHASE 4b)
+        ChannelEq     eq;                      ///< EQ 6 étages par voie (PHASE 4b)
+        VoiceDenoiser voice;             ///< voice de-noise STFT (PHASE 4d)
+        ChannelDynamics  dynamics;             ///< gate + compresseur
 
         LevelDetector levelDetector;           ///< détection de niveau (automix)
         GainSmoother  gainSmoother;            ///< lissage attack/release du gain
@@ -349,6 +418,11 @@ private:
     /// pas aux états (z1,z2) : pas de discontinuité brutale.
     void recomputeEq(ChannelEq& eq) const noexcept;
 
+    /// Réinitialise TOUT l'état traitant d'une voie (EQ, denoise, gate/comp,
+    /// détecteur, smoother). RT-safe (aucune alloc). Utilisé par reset() et par le
+    /// FILET DE SÉCURITÉ anti-NaN du processBlock (auto-guérison d'une voie bloquée).
+    void resetChannelState(Channel& ch) noexcept;
+
     float m_sampleRate  { 44100.0f };
     int   m_maxBlock    { 512 };
     int   m_numChannels { 0 };
@@ -358,6 +432,8 @@ private:
 
     float m_masterDb    {  0.0f };
     bool  m_masterMute  { false };
+
+    bool  m_denoiseEnabled { false };  ///< true = voice de-noise actif (latence)
 
     // États de lecture mis à jour par bloc.
     bool  m_anySolo        { false };
@@ -370,6 +446,12 @@ private:
 
     std::array<Channel,   kMaxConsoleChannels> m_channels {};
     std::array<GroupSums, kNumGroups>          m_groupSums {};
+
+    // Scratch d'accumulation du mix master quand l'hôte ne route PAS le bus master
+    // stéréo : permet de calculer le VU-MÈTRE master en permanence. Alloué dans
+    // prepare() (taille maxBlock). Jamais (ré)alloué en RT.
+    std::vector<float> m_masterScratchL;
+    std::vector<float> m_masterScratchR;
 };
 
 } // namespace mixme::dsp

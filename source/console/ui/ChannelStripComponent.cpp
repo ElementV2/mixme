@@ -76,6 +76,12 @@ void ChannelStripComponent::buildUI()
     m_autoButton.addListener(this);
     addAndMakeVisible(m_autoButton);
 
+    // ── LINK (stéréo lié avec la voie suivante) ──────────────────────────────
+    m_linkButton.setButtonText("LINK");
+    m_linkButton.setComponentID("automixon");   // pastille verte = lié
+    m_linkButton.setClickingTogglesState(true);
+    addAndMakeVisible(m_linkButton);
+
     // ── PAN knob ──────────────────────────────────────────────────────────────
     m_panSlider.setSliderStyle(juce::Slider::Rotary);
     m_panSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
@@ -104,6 +110,14 @@ void ChannelStripComponent::buildUI()
     m_faderValueLabel.setText("0.0", juce::dontSendNotification);
     addAndMakeVisible(m_faderValueLabel);
 
+    // ── Niveau de sortie temps réel (dB) ─────────────────────────────────────
+    m_levelLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 9.5f, juce::Font::plain));
+    m_levelLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF3A6E2A));
+    m_levelLabel.setJustificationType(juce::Justification::centred);
+    m_levelLabel.setComponentID("mono");
+    m_levelLabel.setText("-oo", juce::dontSendNotification);
+    addAndMakeVisible(m_levelLabel);
+
     // ── Grand fader ───────────────────────────────────────────────────────────
     m_faderSlider.setSliderStyle(juce::Slider::LinearVertical);
     m_faderSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
@@ -125,11 +139,8 @@ void ChannelStripComponent::setChannelIndex(int channelIndex, bool inactive)
     m_channelIndex = channelIndex;
     m_inactive     = inactive;
 
-    // Labels d'en-tête
-    m_nameLabel.setText("CH " + juce::String(channelIndex + 1),
-                        juce::dontSendNotification);
-    m_numLabel.setText(juce::String(channelIndex + 1).paddedLeft('0', 2),
-                       juce::dontSendNotification);
+    // Labels d'en-tête (selon l'état fusionné/normal)
+    updateNameLabel();
 
     // Reconstruire les attachments pour ce canal
     releaseAttachments();
@@ -152,6 +163,7 @@ void ChannelStripComponent::releaseAttachments()
     m_muteAttach.reset();
     m_soloAttach.reset();
     m_ovrAttach.reset();
+    m_linkAttach.reset();
     m_pMode  = nullptr;
     m_pGroup = nullptr;
 }
@@ -175,6 +187,8 @@ void ChannelStripComponent::rebuildAttachments()
                         m_apvts, chParam(ch, kChSolo), m_soloButton);
     m_ovrAttach  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
                         m_apvts, chParam(ch, kChOverride), m_ovrButton);
+    m_linkAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+                        m_apvts, chParam(ch, kChDnStereoLink), m_linkButton);
 
     // mode et group : accès direct au raw parameter (params Choice)
     m_pMode  = m_apvts.getRawParameterValue(chParam(ch, kChMode));
@@ -186,6 +200,37 @@ void ChannelStripComponent::rebuildAttachments()
 
     // Sync mute label
     m_muteButton.setButtonText(m_muteButton.getToggleState() ? "MUTED" : "MUTE");
+}
+
+// ── updateNameLabel — « CH n » ou « CH n/n+1 » si fusionné ───────────────────
+void ChannelStripComponent::updateNameLabel()
+{
+    if (m_merged)
+    {
+        m_nameLabel.setText("CH " + juce::String(m_channelIndex + 1) + "/"
+                                  + juce::String(m_channelIndex + 2),
+                            juce::dontSendNotification);
+        m_numLabel.setText("LR", juce::dontSendNotification);
+    }
+    else
+    {
+        m_nameLabel.setText("CH " + juce::String(m_channelIndex + 1),
+                            juce::dontSendNotification);
+        m_numLabel.setText(juce::String(m_channelIndex + 1).paddedLeft('0', 2),
+                           juce::dontSendNotification);
+    }
+}
+
+// ── setMergedPair — fusion visuelle d'une paire stéréo liée ──────────────────
+void ChannelStripComponent::setMergedPair(bool merged)
+{
+    if (m_merged == merged) return;
+    m_merged = merged;
+    updateNameLabel();
+    // Paire L/R en dur -> le pan n'a pas de sens sur la tranche fusionnée.
+    m_panSlider.setVisible(!merged);
+    m_panLabel.setVisible(!merged);
+    repaint();
 }
 
 // ── setSelected — marque/démarque la sélection visuelle ──────────────────────
@@ -209,6 +254,7 @@ void ChannelStripComponent::setInactive(bool inactive)
     m_soloButton.setEnabled(!inactive);
     m_ovrButton.setEnabled(!inactive);
     m_autoButton.setEnabled(!inactive);
+    m_linkButton.setEnabled(!inactive);
     m_groupBadge.setEnabled(!inactive);
 }
 
@@ -217,6 +263,11 @@ void ChannelStripComponent::updateMeters(float meterDb, float automixGainDb)
 {
     m_meterDb       = meterDb;
     m_automixGainDb = automixGainDb;
+
+    // Niveau de sortie temps réel (dB) — « -oo » sous le plancher.
+    m_levelLabel.setText(meterDb <= -99.0f ? juce::String("-oo")
+                                           : juce::String(meterDb, 1),
+                         juce::dontSendNotification);
 
     // Sync de l'état AUTO depuis le param (change peut venir de l'hôte/automation)
     if (m_pMode)
@@ -360,12 +411,14 @@ ChannelStripComponent::Layout ChannelStripComponent::computeLayout() const
     l.muteY = l.panY + l.panH + l.margin;
     l.muteH = 20;
 
-    // Valeur fader
+    // Valeur fader (consigne) + niveau de sortie live (dB)
     l.valY = l.muteY + l.muteH + 2;
     l.valH = 16;
+    l.levelY = l.valY + l.valH;
+    l.levelH = 12;
 
     // Grand fader + vu-mètre
-    l.faderY    = l.valY + l.valH + 2;
+    l.faderY    = l.levelY + l.levelH + 2;
     l.soloH     = 20;
     l.soloY     = l.h - l.soloH - 2;
     l.faderH    = juce::jmax(0, l.soloY - l.faderY - l.margin);
@@ -459,8 +512,15 @@ void ChannelStripComponent::resized()
     m_groupBadge.setBounds(l.margin, l.grpRowY, 18, l.grpRowH);
     m_ovrButton.setBounds(l.ovrBtnX, l.grpRowY, l.ovrBtnW, l.grpRowH);
 
-    // AUTO
-    m_autoButton.setBounds(l.margin, l.autoY, l.w - l.margin * 2, l.autoH);
+    // AUTO + LINK (côte à côte sur la même ligne)
+    {
+        const int rowW = l.w - l.margin * 2;
+        const int gap  = 3;
+        const int autoW = (rowW - gap) * 55 / 100;   // AUTO ~55 %
+        const int linkW = rowW - gap - autoW;        // LINK le reste
+        m_autoButton.setBounds(l.margin, l.autoY, autoW, l.autoH);
+        m_linkButton.setBounds(l.margin + autoW + gap, l.autoY, linkW, l.autoH);
+    }
 
     // PAN
     m_panSlider.setBounds(l.margin, l.panY, l.knobSize, l.panH);
@@ -471,8 +531,9 @@ void ChannelStripComponent::resized()
     // MUTE
     m_muteButton.setBounds(l.margin, l.muteY, l.w - l.margin * 2, l.muteH);
 
-    // Valeur dB fader
+    // Valeur dB fader (consigne) + niveau de sortie live
     m_faderValueLabel.setBounds(l.margin, l.valY, l.w - l.margin * 2, l.valH);
+    m_levelLabel.setBounds(l.margin, l.levelY, l.w - l.margin * 2, l.levelH);
 
     // Grand fader (le vu-mètre est dessiné dans paint())
     if (l.faderH > 10)

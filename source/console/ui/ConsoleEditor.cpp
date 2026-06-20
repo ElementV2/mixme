@@ -109,7 +109,9 @@ ConsoleEditor::~ConsoleEditor()
     m_masterMuteAttach.reset();
     m_masterFaderAttach.reset();
 
-    // EqEditor : détruit proprement (ses attachments internes se détruisent avec lui)
+    // Éditeurs alternatifs : détruits proprement (attachments internes inclus).
+    m_denoiseEditor.reset();
+    m_dynEditor.reset();
     m_eqEditor.reset();
 
     for (auto& s : m_strips) s.reset();
@@ -152,12 +154,26 @@ void ConsoleEditor::buildTopBar()
     m_viewMixmeBtn.onClick = [this]() { switchMode(0); };
     addAndMakeVisible(m_viewMixmeBtn);
 
-    m_viewDynEQBtn.setButtonText("Dyn/EQ");
+    m_viewDynEQBtn.setButtonText("EQ");
     m_viewDynEQBtn.setComponentID("modeselector");
     m_viewDynEQBtn.setClickingTogglesState(false);
     m_viewDynEQBtn.setToggleState(false, juce::dontSendNotification);
     m_viewDynEQBtn.onClick = [this]() { switchMode(1); };
     addAndMakeVisible(m_viewDynEQBtn);
+
+    m_viewDynBtn.setButtonText("Gate/Comp");
+    m_viewDynBtn.setComponentID("modeselector");
+    m_viewDynBtn.setClickingTogglesState(false);
+    m_viewDynBtn.setToggleState(false, juce::dontSendNotification);
+    m_viewDynBtn.onClick = [this]() { switchMode(2); };
+    addAndMakeVisible(m_viewDynBtn);
+
+    m_viewDenoiseBtn.setButtonText("Denoise");
+    m_viewDenoiseBtn.setComponentID("modeselector");
+    m_viewDenoiseBtn.setClickingTogglesState(false);
+    m_viewDenoiseBtn.setToggleState(false, juce::dontSendNotification);
+    m_viewDenoiseBtn.onClick = [this]() { switchMode(3); };
+    addAndMakeVisible(m_viewDenoiseBtn);
 
     // Wordmark MIXME (label sobre, vert pâle)
     m_logoLabel.setText("MIXME", juce::dontSendNotification);
@@ -181,6 +197,17 @@ void ConsoleEditor::buildStrips()
     m_processor.setAnalyzerChannel(m_selectedChannel);
     m_eqEditor->setChannel(m_selectedChannel);
     addChildComponent(*m_eqEditor); // addChildComponent = invisible par défaut
+
+    // DynamicsEditor (Gate/Comp) + DenoiseEditor : créés une fois, masqués.
+    m_dynEditor = std::make_unique<DynamicsEditorComponent>(m_processor.getAPVTS(),
+                                                            m_processor);
+    m_dynEditor->setChannel(m_selectedChannel);
+    addChildComponent(*m_dynEditor);
+
+    m_denoiseEditor = std::make_unique<DenoiseEditorComponent>(m_processor.getAPVTS(),
+                                                               m_processor);
+    m_denoiseEditor->setChannel(m_selectedChannel);
+    addChildComponent(*m_denoiseEditor);
 }
 
 void ConsoleEditor::rebuildStripsForLayer(int layerOffset)
@@ -252,6 +279,14 @@ void ConsoleEditor::buildMasterPanel()
     m_masterValueLabel.setComponentID("mono");
     m_masterValueLabel.setText("0.0", juce::dontSendNotification);
     m_masterPanel.addAndMakeVisible(m_masterValueLabel);
+
+    // Niveau de SORTIE master temps réel (dB), sous la valeur du fader.
+    m_masterMeterLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
+    m_masterMeterLabel.setColour(juce::Label::textColourId, juce::Colour(ConsoleLookAndFeel::kColorAmber));
+    m_masterMeterLabel.setJustificationType(juce::Justification::centred);
+    m_masterMeterLabel.setComponentID("mono");
+    m_masterMeterLabel.setText("-oo dB", juce::dontSendNotification);
+    m_masterPanel.addAndMakeVisible(m_masterMeterLabel);
 
     m_masterFaderSlider.setSliderStyle(juce::Slider::LinearVertical);
     m_masterFaderSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
@@ -402,12 +437,17 @@ void ConsoleEditor::resized()
         m_clearSoloBtn.setBounds(tb.removeFromLeft(70).reduced(0, 1));
         tb.removeFromLeft(8);
 
-        // Bascule de vue [ Mixme | Dyn/EQ ] : 2 boutons côte à côte, 70 px chacun
-        const int viewBtnW = 70;
+        // Bascule de vue [ Mixme | EQ | Gate/Comp | Denoise ] côte à côte.
         const int viewBtnGap = 2;
-        m_viewMixmeBtn.setBounds(tb.removeFromLeft(viewBtnW).reduced(0, 1));
-        tb.removeFromLeft(viewBtnGap);
-        m_viewDynEQBtn.setBounds(tb.removeFromLeft(viewBtnW).reduced(0, 1));
+        auto addViewBtn = [&](juce::TextButton& btn, int w)
+        {
+            btn.setBounds(tb.removeFromLeft(w).reduced(0, 1));
+            tb.removeFromLeft(viewBtnGap);
+        };
+        addViewBtn(m_viewMixmeBtn,   64);
+        addViewBtn(m_viewDynEQBtn,   44);
+        addViewBtn(m_viewDynBtn,     84);
+        addViewBtn(m_viewDenoiseBtn, 72);
         // Le reste de tb est vide (espace entre les contrôles gauche et le logo)
     }
 
@@ -440,20 +480,48 @@ void ConsoleEditor::resized()
     // ── ZONE CENTRALE (strips OU EqEditor selon le mode) ────────────────────
     m_stripsArea.setBounds(stripsCol);
 
-    if (m_eqEditor)
-        m_eqEditor->setBounds(stripsCol);
+    if (m_eqEditor)      m_eqEditor->setBounds(stripsCol);
+    if (m_dynEditor)     m_dynEditor->setBounds(stripsCol);
+    if (m_denoiseEditor) m_denoiseEditor->setBounds(stripsCol);
 
-    // Layout interne des strips
+    // Layout interne des strips, avec FUSION des paires stéréo liées : une voie
+    // maître (LINK actif + voisine active) occupe 2 emplacements (« CH n/n+1 ») et
+    // sa partenaire est masquée. Appairage glouton gauche->droite.
     {
         const int n    = kNumStrips;
         const int gap4 = 4;
         const int sw   = juce::jmax(1, (m_stripsArea.getWidth() - (n - 1) * gap4) / n);
         const int sh   = m_stripsArea.getHeight();
+        const int numActive = m_processor.getConsoleNumChannels();
 
+        bool prevMaster = false;
         for (int i = 0; i < n; ++i)
         {
-            if (m_strips[i])
+            if (!m_strips[i]) { prevMaster = false; continue; }
+            const int g = m_layerOffset + i;
+
+            if (prevMaster)   // cette tranche est la partenaire -> fusionnée/masquée
+            {
+                m_strips[i]->setMergedPair(false);
+                m_strips[i]->setVisible(false);
+                prevMaster = false;
+                continue;
+            }
+
+            m_strips[i]->setVisible(true);
+            const bool canMaster = (g < numActive) && (i + 1 < n) && (g + 1 < numActive)
+                                   && channelLinkOn(g);
+            if (canMaster)
+            {
+                m_strips[i]->setMergedPair(true);
+                m_strips[i]->setBounds(i * (sw + gap4), 0, 2 * sw + gap4, sh);
+            }
+            else
+            {
+                m_strips[i]->setMergedPair(false);
                 m_strips[i]->setBounds(i * (sw + gap4), 0, sw, sh);
+            }
+            prevMaster = canMaster;
         }
     }
 
@@ -475,6 +543,7 @@ void ConsoleEditor::resized()
         m_masterMuteBtn.setBounds(mb.removeFromTop(28));
         mb.removeFromTop(4);
         m_masterValueLabel.setBounds(mb.removeFromTop(22));
+        m_masterMeterLabel.setBounds(mb.removeFromTop(15));   // niveau de sortie live
         mb.removeFromTop(4);
 
         const int faderW = juce::jmax(10, juce::jmin(34, mb.getWidth() / 2));
@@ -547,32 +616,37 @@ void ConsoleEditor::selectChannel(int globalChannel)
     }
 
     m_processor.setAnalyzerChannel(globalChannel);
-    if (m_eqEditor)
-        m_eqEditor->setChannel(globalChannel);
+    if (m_eqEditor)      m_eqEditor->setChannel(globalChannel);
+    if (m_dynEditor)     m_dynEditor->setChannel(globalChannel);
+    if (m_denoiseEditor) m_denoiseEditor->setChannel(globalChannel);
 }
 
 // =============================================================================
-// switchMode — bascule entre vue strips (0) et vue EQ (1)
+// switchMode — bascule de vue (0=strips, 1=EQ, 2=Gate/Comp, 3=Denoise)
 // =============================================================================
 void ConsoleEditor::switchMode(int modeIdx)
 {
     m_currentMode = modeIdx;
 
-    // Mise à jour du toggle visuel des boutons de la top bar
+    // Mise à jour du toggle visuel des boutons de la top bar.
     m_viewMixmeBtn.setToggleState(modeIdx == 0, juce::dontSendNotification);
     m_viewDynEQBtn.setToggleState(modeIdx == 1, juce::dontSendNotification);
+    m_viewDynBtn.setToggleState(modeIdx == 2, juce::dontSendNotification);
+    m_viewDenoiseBtn.setToggleState(modeIdx == 3, juce::dontSendNotification);
 
-    const bool showStrips = (modeIdx == 0);
-    m_stripsArea.setVisible(showStrips);
-    if (m_eqEditor)
+    m_stripsArea.setVisible(modeIdx == 0);
+    if (m_eqEditor)      m_eqEditor->setVisible(modeIdx == 1);
+    if (m_dynEditor)     m_dynEditor->setVisible(modeIdx == 2);
+    if (m_denoiseEditor) m_denoiseEditor->setVisible(modeIdx == 3);
+
+    // Synchronise la voie affichée sur la vue active (et l'analyseur pour l'EQ).
+    if (modeIdx == 1 && m_eqEditor)
     {
-        m_eqEditor->setVisible(!showStrips);
-        if (!showStrips)
-        {
-            m_processor.setAnalyzerChannel(m_selectedChannel);
-            m_eqEditor->setChannel(m_selectedChannel);
-        }
+        m_processor.setAnalyzerChannel(m_selectedChannel);
+        m_eqEditor->setChannel(m_selectedChannel);
     }
+    else if (modeIdx == 2 && m_dynEditor)     m_dynEditor->setChannel(m_selectedChannel);
+    else if (modeIdx == 3 && m_denoiseEditor) m_denoiseEditor->setChannel(m_selectedChannel);
 
     resized();
 }
@@ -584,6 +658,16 @@ void ConsoleEditor::timerCallback()
 {
     if (m_currentMode == 0)
     {
+        // Re-fusionne les tranches si un LINK a changé (clic sur un bouton LINK).
+        int mask = 0;
+        for (int i = 0; i < kNumStrips; ++i)
+            if (channelLinkOn(m_layerOffset + i)) mask |= (1 << i);
+        if (mask != m_lastLinkMask)
+        {
+            m_lastLinkMask = mask;
+            resized();   // recalcule la fusion des paires
+        }
+
         for (int i = 0; i < kNumStrips; ++i)
         {
             if (!m_strips[i]) continue;
@@ -596,14 +680,34 @@ void ConsoleEditor::timerCallback()
     {
         m_eqEditor->refresh();
     }
+    else if (m_currentMode == 2 && m_dynEditor && m_dynEditor->isVisible())
+    {
+        m_dynEditor->refresh();
+    }
+    else if (m_currentMode == 3 && m_denoiseEditor && m_denoiseEditor->isVisible())
+    {
+        m_denoiseEditor->refresh();
+    }
 
     m_masterMeterDb = m_processor.getMasterMeterDb();
     m_masterMeterPainter.repaint();
 
     m_masterValueLabel.setText(juce::String(m_masterFaderSlider.getValue(), 1),
                                juce::dontSendNotification);
+    // Niveau de SORTIE master temps réel (dB) — « -oo » sous le plancher.
+    m_masterMeterLabel.setText(m_masterMeterDb <= -99.0f
+                                   ? juce::String("-oo dB")
+                                   : juce::String(m_masterMeterDb, 1) + " dB",
+                               juce::dontSendNotification);
 
     updateClearSoloButton();
+}
+
+bool ConsoleEditor::channelLinkOn(int globalChannel) const
+{
+    if (auto* p = m_processor.getAPVTS().getRawParameterValue(chParam(globalChannel, kChDnStereoLink)))
+        return p->load() > 0.5f;
+    return false;
 }
 
 void ConsoleEditor::updateClearSoloButton()

@@ -18,13 +18,14 @@ développé avec **JUCE 7+** et **CMake**. Deux moteurs DSP dans un seul plugin 
 > 1. **MixMe** (cible `MixMe`) — le plugin d'origine **1 instance = 1 piste** décrit dans
 >    le reste de ce fichier (Rider + Automix). Validé, NE PAS CASSER.
 > 2. **MixMeConsole** (cible `MixMeConsole`) — **NOUVEAU**, une **console d'automixage
->    multi-canal (jusqu'à 64 voies)** + **EQ pro par canal** + analyseur de spectre.
+>    multi-canal (jusqu'à 64 voies)** + **EQ pro 6 étages** + analyseur de spectre + **gate +
+>    compresseur** + **voice de-noise STFT** par canal.
 >    **C'est le développement en cours.** Sources : `source/console/` et `source/dsp/ConsoleEngine`.
 >
 > 👉 **AVANT toute tâche sur la console, LIS `docs/CONSOLE.md`** : il décrit l'architecture
-> complète (`ConsoleEngine` synchrone, EQ 6 étages, params ~1803, UI, build, état d'avancement
-> et ce qui reste à faire). Les §2/§5/§6 ci-dessous décrivent le plugin MixMe d'origine, PAS
-> la console.
+> complète (`ConsoleEngine` synchrone, EQ 6 étages, gate/comp, voice de-noise, params ~2956, UI,
+> build, état d'avancement et ce qui reste à faire). Les §2/§5/§6 ci-dessous décrivent le plugin
+> MixMe d'origine, PAS la console.
 >
 > ## ⚠️ RÈGLE IP (NON NÉGOCIABLE)
 > Jamais de noms de marques/produits tiers dans le code/tests/docs/UI : **Dugan, Dan Dugan,

@@ -101,12 +101,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
     const int v = kParamVersion;
 
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
-    // 11 globaux (5 + 6 masters de groupe) + 28 par canal × 64 = 1803 paramètres.
-    //   28 par canal = 9 (mix de base) + 19 (EQ PRO 6 étages : eqOn ; HPF freq/slope ;
-    //   LF freq/gain/q/shelf ; LMF freq/gain/q ; HMF freq/gain/q ; HF freq/gain/q/shelf ;
-    //   LPF freq/slope) migrés en PHASE 4b-3.
+    // 12 globaux (5 + 6 masters de groupe + 1 dnEnable) + 47 par canal × 64 = 3020 params.
+    //   47 par canal = 9 (mix de base) + 19 (EQ PRO 6 étages) + 14 (gate 7 + comp 7,
+    //   PHASE 4c) + 5 (voice de-noise : on/threshold/reduction/smoothing/stereoLink, PHASE 4d).
     // Réserver évite des réallocs (hors RT : construction au démarrage).
-    p.reserve(static_cast<std::size_t>(11 + 28 * mixme::dsp::ConsoleEngine::kMaxConsoleChannels));
+    p.reserve(static_cast<std::size_t>(12 + 47 * mixme::dsp::ConsoleEngine::kMaxConsoleChannels));
 
     // ── GLOBAUX ───────────────────────────────────────────────────────────────
     p.push_back(std::make_unique<AudioParameterFloat>(
@@ -155,6 +154,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         ParameterID { kGroupOverrideB, v }, "Group B Override", false));
     p.push_back(std::make_unique<AudioParameterBool>(
         ParameterID { kGroupOverrideC, v }, "Group C Override", false));
+
+    // ── Moteur voice de-noise global (PHASE 4d) : OFF (0-lat) / ON (latence) ──
+    p.push_back(std::make_unique<AudioParameterBool>(
+        ParameterID { kDnEnable, v }, "Denoise Enable", false));
 
     // ── PAR CANAL (ch 0..63) ──────────────────────────────────────────────────
     for (int ch = 0; ch < mixme::dsp::ConsoleEngine::kMaxConsoleChannels; ++ch)
@@ -353,6 +356,77 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
             prefix + "EQ LPF Slope",
             slopeChoices,
             0));   // défaut Off
+
+        // ── GATE (PHASE 4c) ───────────────────────────────────────────────────
+        p.push_back(std::make_unique<AudioParameterBool>(
+            ParameterID { chParam(ch, kChGateOn), v }, prefix + "Gate On", false));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateThresh), v }, prefix + "Gate Threshold",
+            NormalisableRange<float>(-80.0f, 0.0f, 0.1f), -45.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateRange), v }, prefix + "Gate Range",
+            NormalisableRange<float>(0.0f, 80.0f, 0.1f), 60.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateRatio), v }, prefix + "Gate Ratio",
+            qRange(1.0f, 20.0f, 4.0f), 3.0f));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateAttack), v }, prefix + "Gate Attack",
+            timeRangeMs(0.1f, 50.0f, 5.0f), 1.0f,
+            AudioParameterFloatAttributes().withLabel("ms")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateHold), v }, prefix + "Gate Hold",
+            timeRangeMs(0.0f, 500.0f, 50.0f), 50.0f,
+            AudioParameterFloatAttributes().withLabel("ms")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChGateRelease), v }, prefix + "Gate Release",
+            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f,
+            AudioParameterFloatAttributes().withLabel("ms")));
+
+        // ── COMPRESSEUR (PHASE 4c) ────────────────────────────────────────────
+        p.push_back(std::make_unique<AudioParameterBool>(
+            ParameterID { chParam(ch, kChCompOn), v }, prefix + "Comp On", false));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompThresh), v }, prefix + "Comp Threshold",
+            NormalisableRange<float>(-60.0f, 0.0f, 0.1f), -18.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompRatio), v }, prefix + "Comp Ratio",
+            qRange(1.0f, 20.0f, 4.0f), 3.0f));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompAttack), v }, prefix + "Comp Attack",
+            timeRangeMs(0.1f, 100.0f, 10.0f), 10.0f,
+            AudioParameterFloatAttributes().withLabel("ms")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompRelease), v }, prefix + "Comp Release",
+            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f,
+            AudioParameterFloatAttributes().withLabel("ms")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompKnee), v }, prefix + "Comp Knee",
+            NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChCompMakeup), v }, prefix + "Comp Makeup",
+            NormalisableRange<float>(0.0f, 24.0f, 0.1f), 0.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+
+        // ── VOICE DE-NOISE (PHASE 4d) : 4 params/canal (estimation auto) ──────
+        p.push_back(std::make_unique<AudioParameterBool>(
+            ParameterID { chParam(ch, kChDnOn), v }, prefix + "Denoise On", false));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChDnThreshold), v }, prefix + "Denoise Threshold",
+            NormalisableRange<float>(-20.0f, 20.0f, 0.1f), 0.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChDnReduction), v }, prefix + "Denoise Reduction",
+            NormalisableRange<float>(0.0f, 48.0f, 0.1f), 18.0f,
+            AudioParameterFloatAttributes().withLabel("dB")));
+        p.push_back(std::make_unique<AudioParameterFloat>(
+            ParameterID { chParam(ch, kChDnSmoothing), v }, prefix + "Denoise Smoothing",
+            NormalisableRange<float>(0.0f, 1.0f, 0.01f), 0.5f));
+        p.push_back(std::make_unique<AudioParameterBool>(
+            ParameterID { chParam(ch, kChDnStereoLink), v }, prefix + "Stereo Link", false));
     }
 
     return { p.begin(), p.end() };

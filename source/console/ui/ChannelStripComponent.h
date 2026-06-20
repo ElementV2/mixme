@@ -51,6 +51,12 @@ public:
     // Le halo accent est dessiné dans paint() quand m_selected == true.
     void setSelected(bool selected);
 
+    // Mode PAIRE STÉRÉO FUSIONNÉE : quand `merged`, la tranche représente la voie
+    // ch ET ch+1 (nom « CH n/n+1 »), le pan est masqué (paire L/R en dur). L'éditeur
+    // l'appelle pour la voie MAÎTRE d'une paire liée (et masque la tranche partenaire).
+    void setMergedPair(bool merged);
+    [[nodiscard]] bool isMergedPair() const noexcept { return m_merged; }
+
     // Callback déclenché lors d'un clic sur l'en-tête (nom/numéro) de la tranche.
     // L'éditeur assigne ce callback pour gérer la sélection de voie.
     // Signature : void(int globalChannel)
@@ -76,6 +82,7 @@ private:
         int panY, panH, knobSize;
         int muteY, muteH;
         int valY, valH;
+        int levelY, levelH;
         int faderY, faderH, bigMeterW, bigMeterX, faderW;
         int soloY, soloH;
     };
@@ -88,6 +95,7 @@ private:
     void releaseAttachments();
     void updateGroupBadge();
     void updateFaderLabel();
+    void updateNameLabel();   // nom selon m_merged (CH n  ou  CH n/n+1)
 
     // ── Callbacks ────────────────────────────────────────────────────────────
     void sliderValueChanged(juce::Slider* slider) override;
@@ -98,6 +106,7 @@ private:
     int  m_channelIndex { 0 };
     bool m_inactive     { false };
     bool m_selected     { false };
+    bool m_merged       { false };   // paire stéréo fusionnée (CH n/n+1)
 
     // Niveau courant pour le repaint du vu-mètre (mis à jour par updateMeters).
     float m_meterDb       { -100.0f };
@@ -117,8 +126,10 @@ private:
     juce::TextButton m_groupBadge;   // cycle None→A→B→C
     juce::TextButton m_ovrButton;    // OVR toggle
 
-    // AUTO
+    // AUTO + LINK (stéréo : appaire la voie avec la suivante pour TOUT le
+    // traitement — denoise, gate, comp, EQ — masque/gain/réglages communs L/R).
     juce::TextButton m_autoButton;   // bascule mode Auto/Man
+    juce::TextButton m_linkButton;   // stéréo lié (chN_dnStereoLink)
 
     // Pan
     juce::Slider m_panSlider;    // Rotary
@@ -127,8 +138,10 @@ private:
     // Mute
     juce::TextButton m_muteButton;
 
-    // Valeur dB fader
+    // Valeur dB fader (consigne)
     juce::Label m_faderValueLabel;
+    // Niveau de SORTIE de la piste temps réel (dB)
+    juce::Label m_levelLabel;
 
     // Fader principal
     juce::Slider m_faderSlider;  // LinearVertical grand
@@ -145,6 +158,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>  m_muteAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>  m_soloAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>  m_ovrAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>  m_linkAttach;
 
     // Pour AUTO et GROUP : lecture/écriture manuelle (params Choice, pas bool).
     std::atomic<float>* m_pMode  { nullptr };

@@ -188,16 +188,20 @@ target_sources(MixMeConsole
         source/dsp/AutomixEngine.cpp
         source/dsp/AutomixBus.cpp
         source/dsp/ConsoleEngine.cpp
+        source/dsp/ChannelDynamics.cpp
+        source/dsp/VoiceDenoiser.cpp
 
         # Couche plugin console (JUCE) — SON propre createPluginFilter()
         source/console/ConsoleProcessor.cpp
         source/console/ConsoleParameterLayout.cpp
 
-        # Couche UI console (PHASE 3 + PHASE 4b-3)
+        # Couche UI console (PHASE 3 + PHASE 4b-3 + PHASE 4c dyn/denoise)
         source/console/ui/ConsoleLookAndFeel.cpp
         source/console/ui/ChannelStripComponent.cpp
         source/console/ui/ConsoleEditor.cpp
         source/console/ui/EqEditorComponent.cpp
+        source/console/ui/DynamicsEditorComponent.cpp
+        source/console/ui/DenoiseEditorComponent.cpp
 )
 
 target_include_directories(MixMeConsole

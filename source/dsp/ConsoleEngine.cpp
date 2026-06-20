@@ -41,29 +41,46 @@ void ConsoleEngine::prepare(double sampleRate, int maxBlockSize, int numChannels
         recomputeEq(ch.eq);
     }
 
+    // Denoise + dynamique : (re)calcul des coeffs dépendant du sampleRate.
+    for (auto& ch : m_channels)
+    {
+        ch.voice.prepare(sampleRate);
+        ch.dynamics.prepare(sampleRate);
+    }
+
+    // Scratch master (mètre quand le bus master n'est pas routé). Alloué ici.
+    m_masterScratchL.assign(static_cast<size_t>(m_maxBlock), 0.0f);
+    m_masterScratchR.assign(static_cast<size_t>(m_maxBlock), 0.0f);
+
     reset();
+}
+
+void ConsoleEngine::resetChannelState(Channel& ch) noexcept
+{
+    ch.levelDetector.reset();
+    ch.gainSmoother.reset(0.0f);
+    ch.automixGainDb = 0.0f;
+    ch.meterLevelDb  = -300.0f;
+    ch.weightedPower = 0.0f;
+
+    // États biquad (z1,z2) -> 0. Ne touche pas aux coeffs (déjà à jour).
+    ch.eq.hpf1.reset();
+    ch.eq.hpf2.reset();
+    ch.eq.lf.reset();
+    ch.eq.lmf.reset();
+    ch.eq.hmf.reset();
+    ch.eq.hf.reset();
+    ch.eq.lpf1.reset();
+    ch.eq.lpf2.reset();
+
+    ch.voice.reset();
+    ch.dynamics.reset();
 }
 
 void ConsoleEngine::reset() noexcept
 {
     for (auto& ch : m_channels)
-    {
-        ch.levelDetector.reset();
-        ch.gainSmoother.reset(0.0f);
-        ch.automixGainDb = 0.0f;
-        ch.meterLevelDb  = -300.0f;
-        ch.weightedPower = 0.0f;
-
-        // États biquad (z1,z2) -> 0. Ne touche pas aux coeffs (déjà à jour).
-        ch.eq.hpf1.reset();
-        ch.eq.hpf2.reset();
-        ch.eq.lf.reset();
-        ch.eq.lmf.reset();
-        ch.eq.hmf.reset();
-        ch.eq.hf.reset();
-        ch.eq.lpf1.reset();
-        ch.eq.lpf2.reset();
-    }
+        resetChannelState(ch);
 
     for (auto& g : m_groupSums)
         g = GroupSums {};
@@ -306,6 +323,54 @@ void ConsoleEngine::recomputeEq(ChannelEq& eq) const noexcept
     eq.dirty = false;
 }
 
+// ── Dynamique (gate + comp) par voie : délègue à ChannelDynamics ─────────────
+
+void ConsoleEngine::setGateOn(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].dynamics.setGateOn(on);
+}
+
+void ConsoleEngine::setGate(int ch, float thresholdDb, float rangeDb, float ratio,
+                            float attackMs, float holdMs, float releaseMs,
+                            float hysteresisDb) noexcept
+{
+    if (indexValid(ch))
+        m_channels[static_cast<size_t>(ch)].dynamics.setGate(
+            thresholdDb, rangeDb, ratio, attackMs, holdMs, releaseMs, hysteresisDb);
+}
+
+void ConsoleEngine::setCompOn(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].dynamics.setCompOn(on);
+}
+
+void ConsoleEngine::setComp(int ch, float thresholdDb, float ratio, float attackMs,
+                            float releaseMs, float kneeDb, float makeupDb) noexcept
+{
+    if (indexValid(ch))
+        m_channels[static_cast<size_t>(ch)].dynamics.setComp(
+            thresholdDb, ratio, attackMs, releaseMs, kneeDb, makeupDb);
+}
+
+// ── Voice de-noise par voie : délègue à VoiceDenoiser ─────────────────────
+
+void ConsoleEngine::setVoiceOn(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].voice.setOn(on);
+}
+
+void ConsoleEngine::setVoiceParams(int ch, float thresholdDb, float reductionDb,
+                                   float smoothing) noexcept
+{
+    if (indexValid(ch))
+        m_channels[static_cast<size_t>(ch)].voice.setParams(thresholdDb, reductionDb, smoothing);
+}
+
+void ConsoleEngine::setVoiceLink(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].voiceLink = on;
+}
+
 void ConsoleEngine::setGroupMute(int g, bool on) noexcept
 {
     if (g >= 0 && g < kNumGroups) m_groupMute[static_cast<size_t>(g)] = on;
@@ -324,12 +389,18 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     const int nCh = std::clamp(numCh, 0, m_numChannels);
     const int nS  = (numSamples < 0) ? 0 : numSamples;
 
-    // Master : on écrit (pas d'accumulation sur l'existant) -> zéro-init d'abord.
-    const bool useMaster = (masterL != nullptr && masterR != nullptr);
-    if (useMaster)
-    {
-        for (int i = 0; i < nS; ++i) { masterL[i] = 0.0f; masterR[i] = 0.0f; }
-    }
+    // Bus master STÉRÉO : sortie réelle SEULEMENT si l'hôte fournit les buffers.
+    const bool outputMaster = (masterL != nullptr && masterR != nullptr);
+
+    // On accumule TOUJOURS le mix master (somme pannée des voies) pour pouvoir
+    // afficher le VU-MÈTRE master même quand le bus master n'est pas routé (cas
+    // courant) : si l'hôte ne fournit pas de buffers, on accumule dans un scratch
+    // interne (pré-alloué) qui sert uniquement au mètre. Le fader/mute master agit
+    // sur CE mix master — PAS sur les sorties par canal (qui restent indépendantes).
+    float* mL = outputMaster ? masterL : m_masterScratchL.data();
+    float* mR = outputMaster ? masterR : m_masterScratchR.data();
+    const int nMix = std::min(nS, m_maxBlock);   // borne le scratch
+    for (int i = 0; i < nMix; ++i) { mL[i] = 0.0f; mR[i] = 0.0f; }
 
     if (nS <= 0)
         return;
@@ -359,60 +430,116 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
             recomputeEq(eq);
     }
 
-    // ── Étape 1 : trim in-place + (EQ) + puissance d'enveloppe par voie ───────
-    //   On applique le trim ÉCHANTILLON par échantillon sur channelData (in-place),
-    //   et on alimente le LevelDetector avec le signal trimé. Sa sortie (levelDb,
-    //   dB de PUISSANCE /10) après le bloc est l'estimation de p_i. Identique à
-    //   AutomixEngine, mais ici toutes les voies sont vues dans le même bloc.
+    // ── Étape 1 : trim + EQ -> denoise -> gate/comp -> détection, par voie ─────
+    // Découpée en 3 passes pour permettre le denoise STÉRÉO LIÉ (qui a besoin des
+    // deux canaux d'une paire en même temps) :
+    //   1a) trim + EQ in-place (par voie),
+    //   1b) voice de-noise in-place (mono OU paire stéréo liée),
+    //   1c) gate/comp + détection automix (par voie).
+    // Ordre per-sample préservé : trim->EQ->denoise->gate->comp->détection.
+
+    // ── Étape 1a : trim + EQ in-place ────────────────────────────────────────
     for (int c = 0; c < nCh; ++c)
     {
         Channel& ch = m_channels[static_cast<size_t>(c)];
         float* data = channelData[c];
-        const float trimLin = dbToLin(ch.trimDb);  // amplitude /20
+        const float trimLin = dbToLin(ch.trimDb);
 
-        // EQ APRÈS trim, AVANT détection : l'automix détecte ET sort le signal
-        // égalisé. eqOn == false -> aucun biquad traversé (bypass bit-identique).
         const bool eqOn = ch.eq.on;
         ChannelEq& eq = ch.eq;
+        const bool hpfOn = eqOn && eq.hpfSlope != kSlopeOff;
+        const bool hpf24 = eq.hpfSlope == kSlope24dB;
+        const bool lpfOn = eqOn && eq.lpfSlope != kSlopeOff;
+        const bool lpf24 = eq.lpfSlope == kSlope24dB;
 
-        // Drapeaux d'étage lus une fois par voie (hors per-sample) : on ne traverse
-        // que les étages actifs. HPF/LPF Off -> sautés ; 12 dB -> 1 section ;
-        // 24 dB -> 2 sections. LF/LMF/HMF/HF toujours présents (transparents à 0 dB).
-        const bool hpfOn   = eqOn && eq.hpfSlope != kSlopeOff;
-        const bool hpf24   = eq.hpfSlope == kSlope24dB;
-        const bool lpfOn   = eqOn && eq.lpfSlope != kSlopeOff;
-        const bool lpf24   = eq.lpfSlope == kSlope24dB;
-
-        float levelDb = ch.levelDetector.getLevelDb();
         for (int i = 0; i < nS; ++i)
         {
-            float s = data[i] * trimLin;             // trim (amplitude /20)
+            float s = data[i] * trimLin;
             if (eqOn)
             {
-                // Cascade HPF -> LF -> LMF -> HMF -> HF -> LPF (in-place).
-                if (hpfOn)
-                {
-                    s = eq.hpf1.processSample(s);
-                    if (hpf24) s = eq.hpf2.processSample(s);
-                }
+                if (hpfOn) { s = eq.hpf1.processSample(s); if (hpf24) s = eq.hpf2.processSample(s); }
                 s = eq.lf.processSample(s);
                 s = eq.lmf.processSample(s);
                 s = eq.hmf.processSample(s);
                 s = eq.hf.processSample(s);
-                if (lpfOn)
-                {
-                    s = eq.lpf1.processSample(s);
-                    if (lpf24) s = eq.lpf2.processSample(s);
-                }
+                if (lpfOn) { s = eq.lpf1.processSample(s); if (lpf24) s = eq.lpf2.processSample(s); }
             }
-            data[i] = s;                             // trim (+EQ) appliqué in-place
-            levelDb = ch.levelDetector.processSample(s);
+            data[i] = s;
         }
+    }
 
-        // Puissance pondérée wp_i = dbToPower(levelDb) * dbToPower(weightDb) (/10).
-        // MÊME définition que AutomixEngine : poids EN PUISSANCE.
-        const float channelPower = dbToPower(levelDb);
-        ch.weightedPower = channelPower * dbToPower(ch.weightDb);
+    // ── Étape 1b : voice de-noise in-place (si moteur global actif) ──────────
+    // Appairage glouton gauche->droite : si la voie c est en STÉRÉO LIÉ et que
+    // c+1 existe, le denoiser de c traite la PAIRE (c, c+1) avec un masque commun
+    // (image stéréo préservée) ; sinon traitement mono. Latence N identique partout.
+    if (m_denoiseEnabled)
+    {
+        int c = 0;
+        while (c < nCh)
+        {
+            Channel& ch = m_channels[static_cast<size_t>(c)];
+            const bool link = ch.voiceLink && (c + 1 < nCh);
+            if (link)
+            {
+                ch.voice.setLinked(true);
+                float* L = channelData[c];
+                float* R = channelData[c + 1];
+                for (int i = 0; i < nS; ++i)
+                    ch.voice.processSampleStereo(L[i], R[i]);
+                c += 2;   // la voie c+1 est traitée par le denoiser de c
+            }
+            else
+            {
+                ch.voice.setLinked(false);
+                float* L = channelData[c];
+                for (int i = 0; i < nS; ++i)
+                    L[i] = ch.voice.processSample(L[i]);
+                c += 1;
+            }
+        }
+    }
+
+    // ── Étape 1c : gate/comp + détection automix ─────────────────────────────
+    // Même appairage glouton que le denoise (voiceLink) : une PAIRE stéréo liée
+    // partage le gate/comp (détection commune via processStereoSample -> pas de
+    // pompage L/R). La détection de niveau pour l'automix reste PAR voie.
+    {
+        int c = 0;
+        while (c < nCh)
+        {
+            Channel& ch = m_channels[static_cast<size_t>(c)];
+            const bool link = ch.voiceLink && (c + 1 < nCh);
+            if (link)
+            {
+                Channel& chR = m_channels[static_cast<size_t>(c + 1)];
+                float* L = channelData[c];
+                float* R = channelData[c + 1];
+                float lvlL = ch.levelDetector.getLevelDb();
+                float lvlR = chR.levelDetector.getLevelDb();
+                for (int i = 0; i < nS; ++i)
+                {
+                    ch.dynamics.processStereoSample(L[i], R[i]);  // gate+comp commun
+                    lvlL = ch.levelDetector.processSample(L[i]);
+                    lvlR = chR.levelDetector.processSample(R[i]);
+                }
+                ch.weightedPower  = dbToPower(lvlL) * dbToPower(ch.weightDb);
+                chR.weightedPower = dbToPower(lvlR) * dbToPower(chR.weightDb);
+                c += 2;
+            }
+            else
+            {
+                float* data = channelData[c];
+                float levelDb = ch.levelDetector.getLevelDb();
+                for (int i = 0; i < nS; ++i)
+                {
+                    const float s = ch.dynamics.processSample(data[i]);  // gate -> comp
+                    data[i] = s;
+                    levelDb = ch.levelDetector.processSample(s);
+                }
+                ch.weightedPower = dbToPower(levelDb) * dbToPower(ch.weightDb);
+                c += 1;
+            }
+        }
     }
 
     // ── Étape 2/3 : sommes EXACTES par groupe (synchrone, AUCUN atomic) ──────
@@ -547,47 +674,55 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         // (post gain automix lissé, post fader/mute/solo) sur le bloc.
         double chanSumSq = 0.0;
 
+        // FILET DE SÉCURITÉ anti-NaN : si une valeur non-finie (NaN/Inf) apparaît
+        // dans la sortie (état de filtre/denoise/gate/smoother bloqué), on la met à
+        // 0 (jamais de NaN vers le master/l'hôte) et on marque la voie pour
+        // AUTO-RÉINITIALISATION -> le son revient tout seul, sans intervention.
+        bool chanBad = false;
+
         for (int i = 0; i < nS; ++i)
         {
             // Lissage du gain automix dB par échantillon -> amplitude /20.
             const float gDb = ch.gainSmoother.processSample(targetGainDb);
-            const float out = data[i] * dbToLin(gDb) * chanFactor;
+            // pre = niveau de PISTE post-fader/voie, AVANT master (sert au mètre de
+            // voie -> stable quand on bouge le master).
+            float pre = data[i] * dbToLin(gDb) * chanFactor;
+            // Le MASTER est un gain de SORTIE GLOBAL : il baisse la sortie réelle
+            // par-canal (ce qu'on entend) ET le bus master, UNE seule fois.
+            float out = pre * masterFactor;
+            if (!std::isfinite(out)) { out = 0.0f; pre = 0.0f; chanBad = true; }
             data[i] = out;
 
-            chanSumSq += static_cast<double>(out) * static_cast<double>(out);
+            chanSumSq += static_cast<double>(pre) * static_cast<double>(pre);  // mètre voie PRÉ-master
 
-            if (useMaster)
-            {
-                masterL[i] += out * panL;
-                masterR[i] += out * panR;
-            }
+            // Mix master (somme pannée, master DÉJÀ appliqué dans out) : accumulé
+            // TOUJOURS (bus master de l'hôte OU scratch de mesure) -> mètre master.
+            mL[i] += out * panL;
+            mR[i] += out * panR;
         }
+
+        if (chanBad)
+            resetChannelState(ch);   // auto-guérison : la voie repart propre
 
         const float chanPower = static_cast<float>(chanSumSq / static_cast<double>(nS));
         ch.meterLevelDb = powerToDb(chanPower);
     }
 
-    // ── Master : application du gain master + mètre ──────────────────────────
-    if (useMaster)
+    // ── Mètre MASTER (post-master) : le master est DÉJÀ appliqué dans mL/mR via
+    //   out -> on ne ré-applique pas. Calculé TOUJOURS (mL/mR = bus master de
+    //   l'hôte si routé, sinon scratch) -> le mètre master affiche le niveau du mix
+    //   global et suit le fader/mute master, même sans bus master routé. ────────
+    for (int i = 0; i < nS; ++i)
     {
-        for (int i = 0; i < nS; ++i)
-        {
-            const float l = masterL[i] * masterFactor;
-            const float r = masterR[i] * masterFactor;
-            masterL[i] = l;
-            masterR[i] = r;
-            masterSumSqL += static_cast<double>(l) * static_cast<double>(l);
-            masterSumSqR += static_cast<double>(r) * static_cast<double>(r);
-        }
+        const float l = mL[i];
+        const float r = mR[i];
+        masterSumSqL += static_cast<double>(l) * static_cast<double>(l);
+        masterSumSqR += static_cast<double>(r) * static_cast<double>(r);
+    }
 
-        const float powL = static_cast<float>(masterSumSqL / static_cast<double>(nS));
-        const float powR = static_cast<float>(masterSumSqR / static_cast<double>(nS));
-        m_masterLevelDb = powerToDb(std::max(powL, powR));   // max(L, R)
-    }
-    else
-    {
-        m_masterLevelDb = -300.0f;
-    }
+    const float powL = static_cast<float>(masterSumSqL / static_cast<double>(nS));
+    const float powR = static_cast<float>(masterSumSqR / static_cast<double>(nS));
+    m_masterLevelDb = powerToDb(std::max(powL, powR));   // max(L, R)
 }
 
 // ── Getters lecture (RT-safe) ───────────────────────────────────────────────
