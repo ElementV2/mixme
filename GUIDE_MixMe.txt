@@ -1,0 +1,147 @@
+================================================================================
+                       MixMe — Guide d'utilisation
+                  Plugin VST3 d'auto-mixage de volume
+================================================================================
+
+
+1. C'EST QUOI ?
+--------------------------------------------------------------------------------
+MixMe est un plugin audio (format VST3) qui REGLE TOUT SEUL le volume, en
+temps reel, pour que ca reste a un niveau constant et naturel — sans que tu
+aies a bouger les faders a la main.
+
+Il a DEUX modes, choisis avec le selecteur "Mode" en haut :
+
+  - Mode RIDER   : pour UNE piste (typiquement une VOIX). Le plugin monte la
+                   voix quand elle est trop faible et la baisse quand elle est
+                   trop forte, en douceur, comme un ingenieur du son qui
+                   "ride" le fader. (Volume riding manuel sur la voix.)
+
+  - Mode AUTOMIX : pour PLUSIEURS micros (table ronde, debat, podcast...).
+                   Il ouvre automatiquement le micro de celui qui parle et
+                   baisse les autres, sans couper personne, pour eviter le
+                   brouhaha et l'effet "salle qui resonne". (Inspire des
+                   systemes de mixage automatique a gain partage.)
+
+
+2. INSTALLATION
+--------------------------------------------------------------------------------
+1) Copie le DOSSIER ENTIER "MixMe.vst3" dans :
+
+       C:\Program Files\Common Files\VST3\
+
+   (Donne bien tout le dossier, pas le fichier cache a l'interieur.)
+
+2) Ouvre ton logiciel audio (Reaper, Cubase, Live, Studio One, vMix...).
+
+3) Lance un rescan des plugins si besoin, puis ajoute "MixMe" sur ta piste.
+
+Note : pour Pro Tools (qui ne charge pas les VST3), il faut passer par un
+hote intermediaire gratuit comme Blue Cat PatchWork ou Plugin Buddy.
+
+
+3. MODE RIDER (une voix)  —  REGLAGE RAPIDE
+--------------------------------------------------------------------------------
+But : garder la voix a un volume regulier.
+
+Etapes simples :
+  1. Mets MixMe sur ta piste de voix.
+  2. Laisse jouer un passage representatif.
+  3. Regle "Target" (niveau cible) la ou tu veux que la voix se stabilise.
+  4. Le "fader" a l'ecran bouge tout seul : c'est MixMe qui corrige le volume.
+     - Badge RIDE = c'est le plugin qui pilote.
+     - Badge READ = c'est une automation enregistree qui rejoue.
+
+Les reglages (de gauche a droite, en gros) :
+
+  TARGET (-42 a 0 dB, defaut -21)
+     Le niveau "vise". Plus c'est haut, plus la voix sera forte.
+
+  SENSITIVITY (-12 a +12 dB, defaut 0)
+     Fait la difference entre la VOIX et le BRUIT/souffle/respiration.
+     - Monte-la si MixMe remonte le bruit entre les phrases.
+     - Baisse-la s'il rate des debuts de mots trop doux.
+
+  ATTACK (1 a 300 ms, defaut ~30)
+     Vitesse a laquelle le volume MONTE. Plus court = plus reactif.
+
+  RELEASE (50 a 2000 ms, defaut ~250)
+     Vitesse a laquelle le volume REDESCEND. Plus long = plus doux/naturel.
+
+  RANGE MIN / RANGE MAX (-12..0 / 0..+12 dB)
+     Limites de correction : jusqu'ou MixMe peut BAISSER (min) ou MONTER (max).
+     Empeche les corrections trop brutales.
+
+  IDLE (-12 a +12 dB, defaut 0)
+     Ou se "repose" le volume quand il n'y a PAS de voix (silence).
+     Evite que le fader remonte le bruit de fond.
+
+  MUSIC (0 a 100 %, defaut 0)
+     Fait suivre la voix au niveau de la MUSIQUE (via l'entree sidechain) :
+     quand la musique monte (refrain), la voix est relevee pour rester audible.
+     Necessite de router un bus "musique" dans le sidechain de MixMe.
+     Laisse a 0 si tu n'utilises pas de musique.
+
+
+4. MODE AUTOMIX (plusieurs micros)
+--------------------------------------------------------------------------------
+But : melanger automatiquement plusieurs micros ouverts.
+
+PRINCIPE IMPORTANT :
+  -> Tu mets UNE instance de MixMe sur CHAQUE micro.
+  -> Tu donnes le MEME "Group" (numero de groupe) a tous les micros qui
+     doivent etre mixes ensemble.
+  Les instances se "parlent" entre elles automatiquement (pas besoin de
+  cablage special). Celui qui parle est mis en avant, les autres baissent,
+  et le volume global reste stable. Personne n'est jamais coupe.
+
+Les reglages :
+
+  GROUP (1 a 8, defaut 1)
+     Le groupe d'automix. Tous les micros d'une meme conversation = meme Group.
+     (Tu peux gerer jusqu'a 8 groupes independants, ex. 2 plateaux differents.)
+
+  WEIGHT (-15 a +15 dB, defaut 0)
+     "Poids" du micro dans le melange. Sert a compenser un preampli plus fort
+     ou plus faible, ou a privilegier une voix. Ne change pas le niveau du mix,
+     juste l'equilibre entre micros.
+
+  NOM LIMIT (defaut 1 = auto)
+     "Number of Open Mics" : combien de micros peuvent etre a pleine ouverture
+     avant que MixMe ne reduise un peu le gain global. Ca garde de la marge
+     avant le larsen (effet Larsen / accrochage). Laisse sur 1 si tu ne sais
+     pas : le systeme s'adapte tout seul au nombre de micros qui parlent.
+
+
+5. REGLAGES COMMUNS
+--------------------------------------------------------------------------------
+  ATTACK / RELEASE : valables dans les deux modes (vitesse de reaction).
+
+  BYPASS : desactive le traitement, le son passe tel quel (latence nulle).
+
+  Les VU-METRES "IN" et "OUT" montrent le niveau d'entree et de sortie.
+
+
+6. CONSEILS / DEPANNAGE
+--------------------------------------------------------------------------------
+- "Le bruit remonte entre les phrases" -> monte SENSITIVITY, et/ou baisse IDLE.
+- "Les corrections s'entendent / ca pompe" -> allonge RELEASE (plus doux).
+- "C'est trop mou, ca ne suit pas la voix" -> raccourcis ATTACK.
+- "Ca corrige trop fort" -> reduis RANGE MIN / RANGE MAX.
+- Mode Automix : verifie que TOUS les micros ont le MEME Group, et UNE instance
+  de MixMe par micro (pas une seule instance pour plusieurs micros).
+- MixMe n'ajoute AUCUNE latence par defaut : tu peux l'utiliser en direct/live.
+
+
+7. BON A SAVOIR
+--------------------------------------------------------------------------------
+- Le parametre du fader (Rider Gain) est AUTOMATISABLE : en mode Write de ton
+  DAW, tu peux enregistrer les mouvements que MixMe fait, puis les rejouer
+  (mode Read) ou les retoucher a la main.
+- Entree mono ou stereo acceptee. En stereo, la meme correction est appliquee
+  aux deux canaux (l'image stereo est preservee).
+- Format : VST3 64-bit Windows.
+
+================================================================================
+Bon mixage !  —  MixMe
+================================================================================

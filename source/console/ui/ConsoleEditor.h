@@ -1,0 +1,169 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include "ConsoleLookAndFeel.h"
+#include "ChannelStripComponent.h"
+#include "EqEditorComponent.h"
+#include "../ConsoleProcessor.h"
+
+// =============================================================================
+// ConsoleEditor — éditeur principal de MixMeConsole.
+//
+// Layout simplifié (remaniement Phase 5) :
+//   ┌──────────────────────────────────────────────────────────────┐
+//   │  TOP BAR : PRESET · CLR SOLO · [ Mixme | Dyn/EQ ] · MIXME  │
+//   ├─────────────────────────────────────────────┬───────┬───────┤
+//   │ 16 ChannelStrip (zone maximale)             │ MAST. │ RIGHT │
+//   │                                             │       │ PANEL │
+//   └─────────────────────────────────────────────┴───────┴───────┘
+//
+//   RIGHT PANEL = MUTE OVERRIDE a/b/c + LAYERS (4 banques CH seulement).
+//   Panneau gauche supprimé ; les 16 tranches récupèrent toute la largeur.
+//
+// Règles RT :
+//   - timerCallback() lit UNIQUEMENT les mirrors atomiques du Processor via
+//     ses getters (getChMeterDb, getChAutomixGainDb, getMasterMeterDb).
+//   - JAMAIS d'accès au moteur DSP, JAMAIS de lock.
+//   - Les paramètres sont écrits UNIQUEMENT via APVTS (attachments ou
+//     setValueNotifyingHost sur le message thread).
+//
+// Cycle de vie :
+//   - stopTimer() + setLookAndFeel(nullptr) au destructeur.
+//   - Les attachments dans ChannelStripComponent sont détruits avec les strips.
+//   - Les strips sont dans un tableau de unique_ptr : détruits proprement.
+// =============================================================================
+
+namespace mixme::console {
+
+class ConsoleEditor final : public juce::AudioProcessorEditor,
+                             public juce::Timer
+{
+public:
+    static constexpr int kNumStrips     = 16; // tranches affichées par layer
+    static constexpr int kDefaultWidth  = 1500;
+    static constexpr int kDefaultHeight = 760;
+
+    explicit ConsoleEditor(ConsoleAudioProcessor& processor);
+    ~ConsoleEditor() override;
+
+    // ── Component ────────────────────────────────────────────────────────────
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    // ── Timer (30 Hz) ────────────────────────────────────────────────────────
+    void timerCallback() override;
+
+private:
+    // ── Helpers de construction ───────────────────────────────────────────────
+    void buildTopBar();
+    void buildStrips();
+    void buildMasterPanel();
+    void buildRightPanel();
+
+    // Recrée les 16 strips pour le layerOffset courant.
+    void rebuildStripsForLayer(int layerOffset);
+
+    // Met à jour le bouton CLEAR SOLO (rouge si anySolo).
+    void updateClearSoloButton();
+
+    // Change le canal sélectionné et met à jour le highlight des strips + EqEditor.
+    void selectChannel(int globalChannel);
+
+    // Bascule entre la vue strips (mode 0) et la vue EQ (mode 1).
+    // Met à jour setVisible et appelle resized().
+    void switchMode(int modeIdx);
+
+    // ── Données ──────────────────────────────────────────────────────────────
+    ConsoleAudioProcessor& m_processor;
+    int m_layerOffset    { 0 };          // 0=CH1-16, 16=CH17-32, etc.
+    int m_selectedChannel{ 0 };          // canal sélectionné (0..63), défaut 0
+
+    // Mode de vue courante (0=Mixme/strips, 1=Dyn/EQ)
+    int m_currentMode { 0 };
+
+    ConsoleLookAndFeel m_laf;
+
+    // ── TOP BAR (épurée) ──────────────────────────────────────────────────────
+    // PRESET (cosmétique) · CLR SOLO (fonctionnel)
+    // [ Mixme | Dyn/EQ ] (bascule de vue, ex-panneau MODES)
+    // Wordmark MIXME (optionnel, label simple)
+    juce::TextButton m_presetBtn;
+    juce::TextButton m_clearSoloBtn;
+    juce::TextButton m_viewMixmeBtn;   // bascule vers vue strips
+    juce::TextButton m_viewDynEQBtn;   // bascule vers vue EQ
+    juce::Label      m_logoLabel;
+
+    // ── STRIPS ────────────────────────────────────────────────────────────────
+    juce::Component  m_stripsArea;
+    std::array<std::unique_ptr<ChannelStripComponent>, kNumStrips> m_strips;
+
+    // ── EQ EDITOR ─────────────────────────────────────────────────────────────
+    std::unique_ptr<EqEditorComponent> m_eqEditor;
+
+    // ── MASTER ────────────────────────────────────────────────────────────────
+    juce::Component  m_masterPanel;
+    juce::Label      m_masterTitle;
+    juce::TextButton m_masterMuteBtn;
+    juce::Label      m_masterValueLabel;
+    juce::Slider     m_masterFaderSlider;
+    // Vu-mètre master (L et R, dessiné dans paint() du masterPanel)
+    float m_masterMeterDb { -100.0f };
+
+    // Boutons LR / C / M (cosmétique master)
+    juce::TextButton m_lrBtn;
+    juce::TextButton m_cBtn;
+    juce::TextButton m_mBtn;
+
+    // Attachments master
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> m_masterFaderAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_masterMuteAttach;
+
+    // ── RIGHT PANEL ────────────────────────────────────────────────────────────
+    // Contient : MUTE OVERRIDE a/b/c (déplacé depuis l'ex-panneau gauche)
+    //            + LAYERS (4 banques CH seulement)
+    juce::Component  m_rightPanel;
+
+    // MUTE OVERRIDE a/b/c
+    juce::Label      m_ovrTitle;
+    // Groupe A
+    juce::Label      m_ovrLabelA;
+    juce::TextButton m_ovrMuteA;
+    juce::TextButton m_ovrOvrA;
+    // Groupe B
+    juce::Label      m_ovrLabelB;
+    juce::TextButton m_ovrMuteB;
+    juce::TextButton m_ovrOvrB;
+    // Groupe C
+    juce::Label      m_ovrLabelC;
+    juce::TextButton m_ovrMuteC;
+    juce::TextButton m_ovrOvrC;
+
+    // LAYERS (4 banques CH uniquement)
+    juce::Label      m_layersTitle;
+    juce::TextButton m_layerCH1;      // CH 1-16
+    juce::TextButton m_layerCH17;     // CH 17-32
+    juce::TextButton m_layerCH33;     // CH 33-48
+    juce::TextButton m_layerCH49;     // CH 49-64
+
+    // Attachments groupe MUTE OVERRIDE
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupMuteAAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupMuteBAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupMuteCAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupOvrAAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupOvrBAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_groupOvrCAttach;
+
+    // ── Sous-composant pour peindre le master avec le vu-mètre ───────────────
+    struct MasterPainter : public juce::Component
+    {
+        float* pMeterDb { nullptr };
+        void paint(juce::Graphics& g) override;
+    };
+    MasterPainter m_masterMeterPainter;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ConsoleEditor)
+};
+
+} // namespace mixme::console

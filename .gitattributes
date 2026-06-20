@@ -1,0 +1,11 @@
+# Normalisation des fins de ligne : LF stocké dans le repo, natif en working tree.
+# Évite la pollution CRLF/LF en passant d'une machine à l'autre.
+* text=auto
+
+# Fichiers binaires explicites (au cas où)
+*.png  binary
+*.jpg  binary
+*.exe  binary
+*.vst3 binary
+*.dll  binary
+*.lib  binary

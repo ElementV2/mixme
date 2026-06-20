@@ -1,0 +1,627 @@
+#include "ConsoleEngine.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace mixme::dsp {
+
+// ── Préparation / cycle de vie (HORS audio thread) ──────────────────────────
+
+void ConsoleEngine::prepare(double sampleRate, int maxBlockSize, int numChannels) noexcept
+{
+    m_sampleRate = static_cast<float>(sampleRate);
+    m_maxBlock   = (maxBlockSize > 0) ? maxBlockSize : 1;
+    m_numChannels = std::clamp(numChannels, 0, kMaxConsoleChannels);
+
+    // Prépare LevelDetector + GainSmoother de CHAQUE voie de capacité (pas seulement
+    // les voies actives : ainsi un changement ultérieur de numChannels ne laisse pas
+    // de sous-module non préparé). Allocation autorisée ici (hors audio thread).
+    LevelDetector::Params ldParams;
+    ldParams.sampleRate = m_sampleRate;
+    ldParams.attackMs   = m_attackMs;
+    ldParams.releaseMs  = m_releaseMs;
+
+    GainSmoother::Params gsParams;
+    gsParams.sampleRate = m_sampleRate;
+    gsParams.attackMs   = m_attackMs;
+    gsParams.releaseMs  = m_releaseMs;
+
+    for (auto& ch : m_channels)
+    {
+        ch.levelDetector.prepare(ldParams);
+        ch.gainSmoother.prepare(gsParams);
+    }
+
+    // EQ : (re)calcule les coeffs des 4 biquads de CHAQUE voie à partir des valeurs
+    // courantes mémorisées. Indispensable au changement de sampleRate (les coeffs
+    // RBJ en dépendent). Marque dirty d'abord pour forcer le recalcul effectif.
+    for (auto& ch : m_channels)
+    {
+        ch.eq.dirty = true;
+        recomputeEq(ch.eq);
+    }
+
+    reset();
+}
+
+void ConsoleEngine::reset() noexcept
+{
+    for (auto& ch : m_channels)
+    {
+        ch.levelDetector.reset();
+        ch.gainSmoother.reset(0.0f);
+        ch.automixGainDb = 0.0f;
+        ch.meterLevelDb  = -300.0f;
+        ch.weightedPower = 0.0f;
+
+        // États biquad (z1,z2) -> 0. Ne touche pas aux coeffs (déjà à jour).
+        ch.eq.hpf1.reset();
+        ch.eq.hpf2.reset();
+        ch.eq.lf.reset();
+        ch.eq.lmf.reset();
+        ch.eq.hmf.reset();
+        ch.eq.hf.reset();
+        ch.eq.lpf1.reset();
+        ch.eq.lpf2.reset();
+    }
+
+    for (auto& g : m_groupSums)
+        g = GroupSums {};
+
+    m_groupMute.fill(false);
+    m_groupOverride.fill(false);
+
+    m_anySolo       = false;
+    m_masterLevelDb = -300.0f;
+}
+
+void ConsoleEngine::setTimes(float attackMs, float releaseMs) noexcept
+{
+    m_attackMs  = attackMs;
+    m_releaseMs = releaseMs;
+    for (auto& ch : m_channels)
+    {
+        ch.levelDetector.setTimes(attackMs, releaseMs);
+        ch.gainSmoother.setTimes(attackMs, releaseMs);
+    }
+}
+
+// ── Setters par voie (RT-safe, index borné) ─────────────────────────────────
+
+void ConsoleEngine::setTrimDb(int ch, float trimDb) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].trimDb = trimDb;
+}
+
+void ConsoleEngine::setMode(int ch, ChannelMode mode) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].mode = mode;
+}
+
+void ConsoleEngine::setGroup(int ch, int group) noexcept
+{
+    if (!indexValid(ch)) return;
+    // Borne le groupe : -1 (aucun) ou [0, kNumGroups). Toute autre valeur -> aucun.
+    const int g = (group >= 0 && group < kNumGroups) ? group : kNoGroup;
+    m_channels[static_cast<size_t>(ch)].group = g;
+}
+
+void ConsoleEngine::setWeightDb(int ch, float weightDb) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].weightDb = weightDb;
+}
+
+void ConsoleEngine::setOverride(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].override_ = on;
+}
+
+void ConsoleEngine::setFaderDb(int ch, float faderDb) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].faderDb = faderDb;
+}
+
+void ConsoleEngine::setPan(int ch, float pan) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].pan = std::clamp(pan, -1.0f, 1.0f);
+}
+
+void ConsoleEngine::setMute(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].mute = on;
+}
+
+void ConsoleEngine::setSolo(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].solo = on;
+}
+
+void ConsoleEngine::setNomLimit(int ch, int nomLimit) noexcept
+{
+    if (indexValid(ch))
+        m_channels[static_cast<size_t>(ch)].nomLimit = (nomLimit < 1) ? 1 : nomLimit;
+}
+
+// ── EQ par voie (RT-safe : stores scalaires + flag dirty, recalcul hors per-sample) ──
+
+void ConsoleEngine::setEqOn(int ch, bool on) noexcept
+{
+    if (indexValid(ch)) m_channels[static_cast<size_t>(ch)].eq.on = on;
+}
+
+// Borne un slope HPF/LPF à {Off, 12, 24 dB/oct}.
+static int clampSlope(int slope) noexcept
+{
+    if (slope <= ConsoleEngine::kSlopeOff)  return ConsoleEngine::kSlopeOff;
+    if (slope >= ConsoleEngine::kSlope24dB) return ConsoleEngine::kSlope24dB;
+    return ConsoleEngine::kSlope12dB;
+}
+
+void ConsoleEngine::setEqHpf(int ch, float freq, int slope) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    const int s = clampSlope(slope);
+    if (eq.hpfHz != freq || eq.hpfSlope != s)
+    {
+        eq.hpfHz = freq; eq.hpfSlope = s; eq.dirty = true;
+    }
+}
+
+void ConsoleEngine::setEqLF(int ch, float freq, float gainDb, float q, bool shelf) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    if (eq.lfHz != freq || eq.lfGainDb != gainDb || eq.lfQ != q || eq.lfShelf != shelf)
+    {
+        eq.lfHz = freq; eq.lfGainDb = gainDb; eq.lfQ = q; eq.lfShelf = shelf;
+        eq.dirty = true;
+    }
+}
+
+void ConsoleEngine::setEqLMF(int ch, float freq, float gainDb, float q) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    if (eq.lmfHz != freq || eq.lmfGainDb != gainDb || eq.lmfQ != q)
+    {
+        eq.lmfHz = freq; eq.lmfGainDb = gainDb; eq.lmfQ = q; eq.dirty = true;
+    }
+}
+
+void ConsoleEngine::setEqHMF(int ch, float freq, float gainDb, float q) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    if (eq.hmfHz != freq || eq.hmfGainDb != gainDb || eq.hmfQ != q)
+    {
+        eq.hmfHz = freq; eq.hmfGainDb = gainDb; eq.hmfQ = q; eq.dirty = true;
+    }
+}
+
+void ConsoleEngine::setEqHF(int ch, float freq, float gainDb, float q, bool shelf) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    if (eq.hfHz != freq || eq.hfGainDb != gainDb || eq.hfQ != q || eq.hfShelf != shelf)
+    {
+        eq.hfHz = freq; eq.hfGainDb = gainDb; eq.hfQ = q; eq.hfShelf = shelf;
+        eq.dirty = true;
+    }
+}
+
+void ConsoleEngine::setEqLpf(int ch, float freq, int slope) noexcept
+{
+    if (!indexValid(ch)) return;
+    ChannelEq& eq = m_channels[static_cast<size_t>(ch)].eq;
+    const int s = clampSlope(slope);
+    if (eq.lpfHz != freq || eq.lpfSlope != s)
+    {
+        eq.lpfHz = freq; eq.lpfSlope = s; eq.dirty = true;
+    }
+}
+
+// Recalcule les coeffs de tous les biquads. Clamp Nyquist / Q AVANT calcul (anti-NaN).
+// Les étages dont le slope est Off (HPF/LPF) ne sont pas recalculés ici : ils seront
+// simplement sautés à la cascade (drapeau slope lu dans processBlock).
+void ConsoleEngine::recomputeEq(ChannelEq& eq) const noexcept
+{
+    // Borne haute des fréquences : juste sous Nyquist (95 %) pour garder les
+    // formules bilinéaires stables ; borne basse > 0.
+    const float nyquist = 0.5f * m_sampleRate;
+    const float fMax    = 0.95f * nyquist;
+    const float fMin    = 1.0f;
+    auto clampFreq = [fMin, fMax](float f) noexcept
+    {
+        return std::clamp(f, fMin, fMax);
+    };
+    auto clampQ = [](float q) noexcept
+    {
+        return (q > 1.0e-4f) ? q : 1.0e-4f;   // Q strictement > 0
+    };
+    // Clamp défensif des gains (l'APVTS borne déjà ±15..±18 ; audit suggéré).
+    auto clampGain = [](float g) noexcept
+    {
+        return std::clamp(g, -24.0f, 24.0f);
+    };
+
+    // ── HPF (coupe-bas). 12 dB = 1 biquad Q=0.707 ; 24 dB = 2 biquads Butterworth.
+    if (eq.hpfSlope != kSlopeOff)
+    {
+        const float f = clampFreq(eq.hpfHz);
+        if (eq.hpfSlope == kSlope24dB)
+        {
+            eq.hpf1.setHighpass(f, kButterQ4Lo, m_sampleRate);
+            eq.hpf2.setHighpass(f, kButterQ4Hi, m_sampleRate);
+        }
+        else
+        {
+            eq.hpf1.setHighpass(f, kHpfQ, m_sampleRate);
+            eq.hpf2.setBypass();   // section 2 inutilisée en 12 dB/oct
+        }
+    }
+
+    // ── LF : low-shelf OU peaking (cloche).
+    {
+        const float f = clampFreq(eq.lfHz);
+        const float q = clampQ(eq.lfQ);
+        const float g = clampGain(eq.lfGainDb);
+        if (eq.lfShelf) eq.lf.setLowShelf(f, g, q, m_sampleRate);
+        else            eq.lf.setPeaking (f, g, q, m_sampleRate);
+    }
+
+    // ── LMF : cloche (peaking).
+    eq.lmf.setPeaking(clampFreq(eq.lmfHz), clampGain(eq.lmfGainDb),
+                      clampQ(eq.lmfQ), m_sampleRate);
+
+    // ── HMF : cloche (peaking).
+    eq.hmf.setPeaking(clampFreq(eq.hmfHz), clampGain(eq.hmfGainDb),
+                      clampQ(eq.hmfQ), m_sampleRate);
+
+    // ── HF : high-shelf OU peaking (cloche).
+    {
+        const float f = clampFreq(eq.hfHz);
+        const float q = clampQ(eq.hfQ);
+        const float g = clampGain(eq.hfGainDb);
+        if (eq.hfShelf) eq.hf.setHighShelf(f, g, q, m_sampleRate);
+        else            eq.hf.setPeaking  (f, g, q, m_sampleRate);
+    }
+
+    // ── LPF (coupe-haut). Même schéma que HPF.
+    if (eq.lpfSlope != kSlopeOff)
+    {
+        const float f = clampFreq(eq.lpfHz);
+        if (eq.lpfSlope == kSlope24dB)
+        {
+            eq.lpf1.setLowpass(f, kButterQ4Lo, m_sampleRate);
+            eq.lpf2.setLowpass(f, kButterQ4Hi, m_sampleRate);
+        }
+        else
+        {
+            eq.lpf1.setLowpass(f, kHpfQ, m_sampleRate);
+            eq.lpf2.setBypass();   // section 2 inutilisée en 12 dB/oct
+        }
+    }
+
+    eq.dirty = false;
+}
+
+void ConsoleEngine::setGroupMute(int g, bool on) noexcept
+{
+    if (g >= 0 && g < kNumGroups) m_groupMute[static_cast<size_t>(g)] = on;
+}
+
+void ConsoleEngine::setGroupOverride(int g, bool on) noexcept
+{
+    if (g >= 0 && g < kNumGroups) m_groupOverride[static_cast<size_t>(g)] = on;
+}
+
+// ── Traitement (audio thread, RT-safe) ──────────────────────────────────────
+
+void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSamples,
+                                 float* masterL, float* masterR) noexcept
+{
+    const int nCh = std::clamp(numCh, 0, m_numChannels);
+    const int nS  = (numSamples < 0) ? 0 : numSamples;
+
+    // Master : on écrit (pas d'accumulation sur l'existant) -> zéro-init d'abord.
+    const bool useMaster = (masterL != nullptr && masterR != nullptr);
+    if (useMaster)
+    {
+        for (int i = 0; i < nS; ++i) { masterL[i] = 0.0f; masterR[i] = 0.0f; }
+    }
+
+    if (nS <= 0)
+        return;
+
+    // ── Étape 0 : détecter un solo actif (parmi les voies non-Mute) ──────────
+    bool anySolo = false;
+    for (int c = 0; c < nCh; ++c)
+    {
+        const Channel& ch = m_channels[static_cast<size_t>(c)];
+        if (ch.solo && ch.mode != ChannelMode::Mute)
+        {
+            anySolo = true;
+            break;
+        }
+    }
+    m_anySolo = anySolo;
+
+    // ── Étape 0bis : recalcul des coeffs EQ des voies « dirty » (HORS per-sample)
+    //   Un setter EQ a pu changer une bande depuis le dernier bloc -> on recalcule
+    //   ICI, une seule fois par bloc et seulement pour les voies marquées dirty
+    //   (et seulement si l'EQ est actif : inutile de recalculer un EQ bypassé).
+    //   sin/cos/sqrt bornés, RT-acceptables car non répétés par échantillon.
+    for (int c = 0; c < nCh; ++c)
+    {
+        ChannelEq& eq = m_channels[static_cast<size_t>(c)].eq;
+        if (eq.on && eq.dirty)
+            recomputeEq(eq);
+    }
+
+    // ── Étape 1 : trim in-place + (EQ) + puissance d'enveloppe par voie ───────
+    //   On applique le trim ÉCHANTILLON par échantillon sur channelData (in-place),
+    //   et on alimente le LevelDetector avec le signal trimé. Sa sortie (levelDb,
+    //   dB de PUISSANCE /10) après le bloc est l'estimation de p_i. Identique à
+    //   AutomixEngine, mais ici toutes les voies sont vues dans le même bloc.
+    for (int c = 0; c < nCh; ++c)
+    {
+        Channel& ch = m_channels[static_cast<size_t>(c)];
+        float* data = channelData[c];
+        const float trimLin = dbToLin(ch.trimDb);  // amplitude /20
+
+        // EQ APRÈS trim, AVANT détection : l'automix détecte ET sort le signal
+        // égalisé. eqOn == false -> aucun biquad traversé (bypass bit-identique).
+        const bool eqOn = ch.eq.on;
+        ChannelEq& eq = ch.eq;
+
+        // Drapeaux d'étage lus une fois par voie (hors per-sample) : on ne traverse
+        // que les étages actifs. HPF/LPF Off -> sautés ; 12 dB -> 1 section ;
+        // 24 dB -> 2 sections. LF/LMF/HMF/HF toujours présents (transparents à 0 dB).
+        const bool hpfOn   = eqOn && eq.hpfSlope != kSlopeOff;
+        const bool hpf24   = eq.hpfSlope == kSlope24dB;
+        const bool lpfOn   = eqOn && eq.lpfSlope != kSlopeOff;
+        const bool lpf24   = eq.lpfSlope == kSlope24dB;
+
+        float levelDb = ch.levelDetector.getLevelDb();
+        for (int i = 0; i < nS; ++i)
+        {
+            float s = data[i] * trimLin;             // trim (amplitude /20)
+            if (eqOn)
+            {
+                // Cascade HPF -> LF -> LMF -> HMF -> HF -> LPF (in-place).
+                if (hpfOn)
+                {
+                    s = eq.hpf1.processSample(s);
+                    if (hpf24) s = eq.hpf2.processSample(s);
+                }
+                s = eq.lf.processSample(s);
+                s = eq.lmf.processSample(s);
+                s = eq.hmf.processSample(s);
+                s = eq.hf.processSample(s);
+                if (lpfOn)
+                {
+                    s = eq.lpf1.processSample(s);
+                    if (lpf24) s = eq.lpf2.processSample(s);
+                }
+            }
+            data[i] = s;                             // trim (+EQ) appliqué in-place
+            levelDb = ch.levelDetector.processSample(s);
+        }
+
+        // Puissance pondérée wp_i = dbToPower(levelDb) * dbToPower(weightDb) (/10).
+        // MÊME définition que AutomixEngine : poids EN PUISSANCE.
+        const float channelPower = dbToPower(levelDb);
+        ch.weightedPower = channelPower * dbToPower(ch.weightDb);
+    }
+
+    // ── Étape 2/3 : sommes EXACTES par groupe (synchrone, AUCUN atomic) ──────
+    for (auto& g : m_groupSums)
+        g = GroupSums {};
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        const Channel& ch = m_channels[static_cast<size_t>(c)];
+        // Seuls les canaux Auto d'un groupe valide contribuent (Man/Mute exclus,
+        // group == kNoGroup exclu) : exactement la règle d'AutomixEngine.
+        if (ch.mode != ChannelMode::Auto) continue;
+        if (ch.group < 0 || ch.group >= kNumGroups) continue;
+        // Group MUTE : un canal d'un groupe muté est exclu des sommes, exactement
+        // comme un canal muté (il ne vole pas de gain aux autres). PHASE 4a.
+        if (m_groupMute[static_cast<size_t>(ch.group)]) continue;
+
+        GroupSums& gs = m_groupSums[static_cast<size_t>(ch.group)];
+        const float wp = ch.weightedPower;
+        gs.total      += wp;
+        gs.sumSquared += wp * wp;
+        if (ch.override_) gs.overrideSum += wp;
+    }
+
+    // NOM effectif par groupe = total² / max(sumSq, kEps) (inverse participation
+    // ratio, DSP_SPEC §4). Stocké pour getNomCount()/getNomEff().
+    for (auto& gs : m_groupSums)
+    {
+        const float t = gs.total;
+        gs.nomEff = (t * t) / std::max(gs.sumSquared, kEpsilon);
+    }
+
+    // ── Étape 4 : gain automix cible (dB) + lissage, par voie ────────────────
+    for (int c = 0; c < nCh; ++c)
+    {
+        Channel& ch = m_channels[static_cast<size_t>(c)];
+
+        float targetGainDb;
+
+        if (ch.mode == ChannelMode::Mute)
+        {
+            // Mute : silence ; gain rapporté au plancher (sortie forcée à 0 plus bas).
+            targetGainDb = kMuteGainDb;
+        }
+        else if (ch.mode == ChannelMode::Man || ch.group < 0 || ch.group >= kNumGroups)
+        {
+            // Manuel OU hors groupe : pas d'automixage -> unité (0 dB).
+            targetGainDb = 0.0f;
+        }
+        else
+        {
+            // Auto dans un groupe : gain-sharing + override, EXACTEMENT comme
+            // AutomixEngine, mais avec les sommes exactes du bloc courant.
+            const GroupSums& gs = m_groupSums[static_cast<size_t>(ch.group)];
+
+            const float totalSum    = std::max(gs.total,       kEpsilon);
+            const float overrideSum = std::max(gs.overrideSum, kEpsilon);
+            float dominance = overrideSum / totalSum;
+            dominance = std::clamp(dominance, 0.0f, 1.0f);
+
+            const float wpNum = std::max(ch.weightedPower, kEpsilon);
+            float gainLinear;  // ratio de PUISSANCE
+            if (ch.override_)
+            {
+                const float denom = overrideSum
+                                  + (1.0f - dominance) * (totalSum - overrideSum);
+                gainLinear = wpNum / std::max(denom, kEpsilon);
+            }
+            else
+            {
+                gainLinear = (wpNum / totalSum) * (1.0f - dominance);
+            }
+
+            // gain_lin est un ratio de PUISSANCE -> dB via powerToDb (10*log10).
+            targetGainDb = powerToDb(std::max(gainLinear, kEpsilon));
+
+            // NOM limiting : pénalité système si NOM_eff > nomLimit (DSP_SPEC §4).
+            const float nomEff = gs.nomEff;
+            if (nomEff > static_cast<float>(ch.nomLimit))
+                targetGainDb -= 10.0f * std::log10(nomEff / static_cast<float>(ch.nomLimit));
+        }
+
+        // Lissage attack/release EN dB par échantillon (anti-zipper : le facteur
+        // linéaire dbToLin appliqué plus bas varie alors en douceur).
+        // On lisse par échantillon dans la boucle d'application (étape 5).
+        ch.automixGainDb = targetGainDb;  // cible figée du bloc, lissée échantillon.
+    }
+
+    // ── Étape 5/6/7 : application + pan/master + mètres ──────────────────────
+    double masterSumSqL = 0.0;
+    double masterSumSqR = 0.0;
+    const float masterLin = dbToLin(m_masterDb);          // amplitude /20
+    const float masterFactor = m_masterMute ? 0.0f : masterLin;
+
+    // Group OVERRIDE (PHASE 4a) : si AU MOINS un groupe a override actif, seules
+    // les voies des groupes override-actifs passent (solo de groupe au monitoring).
+    // Aucun override actif -> anyGroupOverride == false -> facteur toujours 1 ->
+    // comportement strictement identique à avant. N'affecte PAS les sommes automix.
+    bool anyGroupOverride = false;
+    for (int g = 0; g < kNumGroups; ++g)
+        if (m_groupOverride[static_cast<size_t>(g)]) { anyGroupOverride = true; break; }
+
+    for (int c = 0; c < nCh; ++c)
+    {
+        Channel& ch = m_channels[static_cast<size_t>(c)];
+        float* data = channelData[c];
+
+        const float targetGainDb = ch.automixGainDb;       // cible figée du bloc
+        const float faderLin = dbToLin(ch.faderDb);        // amplitude /20
+
+        const bool groupValid = (ch.group >= 0 && ch.group < kNumGroups);
+        // muteFactor : 0 si voie en mode Mute OU mute booléen OU groupe muté.
+        const bool groupMuted = groupValid && m_groupMute[static_cast<size_t>(ch.group)];
+        const float muteFactor = (ch.mode == ChannelMode::Mute || ch.mute || groupMuted)
+                                     ? 0.0f : 1.0f;
+        // soloFactor : si un solo est actif, seules les voies solo passent.
+        const float soloFactor = (anySolo && !ch.solo) ? 0.0f : 1.0f;
+        // groupOverrideFactor (PHASE 4a) : si un group override est actif, seules
+        // les voies d'un groupe override-actif passent ; les autres sont duckées à 0.
+        const bool inOverrideGroup = groupValid && m_groupOverride[static_cast<size_t>(ch.group)];
+        const float groupOverrideFactor = (anyGroupOverride && !inOverrideGroup) ? 0.0f : 1.0f;
+        const float chanFactor = faderLin * muteFactor * soloFactor * groupOverrideFactor;
+
+        // Pan equal-power : gL = cos(theta), gR = sin(theta), theta dans [0, pi/2]
+        // pour pan dans [-1, +1]. Centre (pan=0) -> gL = gR = cos(pi/4) ≈ 0.707
+        // (-3 dB par côté) : loi de panoramique à puissance constante.
+        const float theta = (ch.pan + 1.0f) * 0.25f * 3.14159265358979323846f;
+        const float panL = std::cos(theta);
+        const float panR = std::sin(theta);
+
+        // Mètre de la voie : puissance moyenne du signal de SORTIE de la voie
+        // (post gain automix lissé, post fader/mute/solo) sur le bloc.
+        double chanSumSq = 0.0;
+
+        for (int i = 0; i < nS; ++i)
+        {
+            // Lissage du gain automix dB par échantillon -> amplitude /20.
+            const float gDb = ch.gainSmoother.processSample(targetGainDb);
+            const float out = data[i] * dbToLin(gDb) * chanFactor;
+            data[i] = out;
+
+            chanSumSq += static_cast<double>(out) * static_cast<double>(out);
+
+            if (useMaster)
+            {
+                masterL[i] += out * panL;
+                masterR[i] += out * panR;
+            }
+        }
+
+        const float chanPower = static_cast<float>(chanSumSq / static_cast<double>(nS));
+        ch.meterLevelDb = powerToDb(chanPower);
+    }
+
+    // ── Master : application du gain master + mètre ──────────────────────────
+    if (useMaster)
+    {
+        for (int i = 0; i < nS; ++i)
+        {
+            const float l = masterL[i] * masterFactor;
+            const float r = masterR[i] * masterFactor;
+            masterL[i] = l;
+            masterR[i] = r;
+            masterSumSqL += static_cast<double>(l) * static_cast<double>(l);
+            masterSumSqR += static_cast<double>(r) * static_cast<double>(r);
+        }
+
+        const float powL = static_cast<float>(masterSumSqL / static_cast<double>(nS));
+        const float powR = static_cast<float>(masterSumSqR / static_cast<double>(nS));
+        m_masterLevelDb = powerToDb(std::max(powL, powR));   // max(L, R)
+    }
+    else
+    {
+        m_masterLevelDb = -300.0f;
+    }
+}
+
+// ── Getters lecture (RT-safe) ───────────────────────────────────────────────
+
+float ConsoleEngine::getAutomixGainDb(int ch) const noexcept
+{
+    if (!indexValid(ch)) return 0.0f;
+    // Retourne le gain LISSÉ courant (état du GainSmoother), cohérent avec le
+    // dernier échantillon traité, et non la cible figée du bloc.
+    return m_channels[static_cast<size_t>(ch)].gainSmoother.getCurrentDb();
+}
+
+float ConsoleEngine::getChannelLevelDb(int ch) const noexcept
+{
+    if (!indexValid(ch)) return -300.0f;
+    return m_channels[static_cast<size_t>(ch)].meterLevelDb;
+}
+
+int ConsoleEngine::getNomCount(int group) const noexcept
+{
+    if (group < 0 || group >= kNumGroups) return 0;
+    const float n = m_groupSums[static_cast<size_t>(group)].nomEff;
+    return (n < 0.0f) ? 0 : static_cast<int>(n + 0.5f);
+}
+
+float ConsoleEngine::getNomEff(int group) const noexcept
+{
+    if (group < 0 || group >= kNumGroups) return 0.0f;
+    return m_groupSums[static_cast<size_t>(group)].nomEff;
+}
+
+float ConsoleEngine::getMasterLevelDb() const noexcept
+{
+    return m_masterLevelDb;
+}
+
+} // namespace mixme::dsp
