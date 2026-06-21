@@ -120,7 +120,8 @@ private:
     juce::TextButton m_viewDynEQBtn;   // bascule vers vue EQ
     juce::TextButton m_viewDynBtn;     // bascule vers vue Gate/Comp
     juce::TextButton m_viewDenoiseBtn; // bascule vers vue Denoise
-    juce::Label      m_logoLabel;
+    juce::TextButton m_menuBtn;        // bouton « … » (overflow) à droite de la top bar
+    juce::Label      m_logoLabel;      // (obsolète, conservé masqué)
 
     // ── STRIPS ────────────────────────────────────────────────────────────────
     juce::Component  m_stripsArea;
@@ -131,6 +132,14 @@ private:
     std::unique_ptr<DynamicsEditorComponent> m_dynEditor;
     std::unique_ptr<DenoiseEditorComponent>  m_denoiseEditor;
 
+    // ── Boîtes peintes de la colonne droite (calculées dans resized) ──────────
+    // La colonne droite est UNE seule colonne empilée : MASTER (haute) au-dessus,
+    // MUTE OVERRIDE puis LAYERS dessous. Ces rectangles sont peints en fond dans
+    // paint() pour donner l'aspect « boîtes arrondies » du design.
+    juce::Rectangle<int> m_masterBoxBounds;
+    juce::Rectangle<int> m_ovrBoxBounds;
+    juce::Rectangle<int> m_layersBoxBounds;
+
     // ── MASTER ────────────────────────────────────────────────────────────────
     juce::Component  m_masterPanel;
     juce::Label      m_masterTitle;
@@ -140,11 +149,6 @@ private:
     juce::Slider     m_masterFaderSlider;
     // Vu-mètre master (L et R, dessiné dans paint() du masterPanel)
     float m_masterMeterDb { -100.0f };
-
-    // Boutons LR / C / M (cosmétique master)
-    juce::TextButton m_lrBtn;
-    juce::TextButton m_cBtn;
-    juce::TextButton m_mBtn;
 
     // Attachments master
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> m_masterFaderAttach;

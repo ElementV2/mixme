@@ -18,13 +18,19 @@ const char* const kGateSuffix[6] = {
     kChGateThresh, kChGateRange, kChGateRatio, kChGateAttack, kChGateHold, kChGateRelease
 };
 const char* const kGateLabel[6] = { "THRESH", "RANGE", "RATIO", "ATTACK", "HOLD", "REL" };
-const char* const kGateUnit [6] = { " dB", " dB", "", " ms", " ms", " ms" };
+const char* const kGateUnit [6] = { " dB", " dB", " : 1", " ms", " ms", " ms" };
 
 const char* const kCompSuffix[6] = {
     kChCompThresh, kChCompRatio, kChCompAttack, kChCompRelease, kChCompKnee, kChCompMakeup
 };
 const char* const kCompLabel[6] = { "THRESH", "RATIO", "ATTACK", "REL", "KNEE", "MAKEUP" };
-const char* const kCompUnit [6] = { " dB", "", " ms", " ms", " dB", " dB" };
+const char* const kCompUnit [6] = { " dB", " : 1", " ms", " ms", " dB", " dB" };
+
+// Nombre de décimales affichées par knob (sinon le slider affiche la valeur
+// flottante brute du paramètre continu : « 4.0221348 », « 119.999... »).
+// dB / ratio / attack court : 1 décimale ; durées hold/rel : entier.
+const int kGateDecimals[6] = { 1, 1, 1, 1, 0, 0 };  // thr,range,ratio,atk,hold,rel
+const int kCompDecimals[6] = { 1, 1, 0, 0, 1, 1 };  // thr,ratio,atk,rel,knee,makeup
 
 } // namespace
 
@@ -64,6 +70,8 @@ void DynamicsEditorComponent::buildUI()
 {
     styleSectionBtn(m_gateOnBtn);
     styleSectionBtn(m_compOnBtn);
+    // Pilule ON du compresseur en AMBRE (le gate reste vert), comme le design.
+    m_compOnBtn.setComponentID("automixon_amber");
 
     auto setupLabel = [this](juce::Label& l, const juce::String& txt)
     {
@@ -74,16 +82,32 @@ void DynamicsEditorComponent::buildUI()
         addAndMakeVisible(l);
     };
 
+    // IMPORTANT : on impose le formatage via textFromValueFunction (et NON via
+    // setNumDecimalPlacesToDisplay). Raison : le SliderAttachment appelle
+    // setRange() avec l'intervalle du paramètre ; setRange() recalcule le nombre
+    // de décimales (7 si l'intervalle est continu) et écraserait notre réglage.
+    // textFromValueFunction, lui, n'est jamais touché par l'attachment.
+    auto applyFormat = [](juce::Slider& k, int decimals)
+    {
+        k.textFromValueFunction = [decimals](double v)
+        {
+            return juce::String(v, decimals);   // « . » comme séparateur, N décimales
+        };
+        k.updateText();
+    };
+
     for (int i = 0; i < kNumGateKnobs; ++i)
     {
         styleKnob(m_gateKnobs[static_cast<size_t>(i)]);
         m_gateKnobs[static_cast<size_t>(i)].setTextValueSuffix(kGateUnit[i]);
+        applyFormat(m_gateKnobs[static_cast<size_t>(i)], kGateDecimals[i]);
         setupLabel(m_gateLabels[static_cast<size_t>(i)], kGateLabel[i]);
     }
     for (int i = 0; i < kNumCompKnobs; ++i)
     {
         styleKnob(m_compKnobs[static_cast<size_t>(i)]);
         m_compKnobs[static_cast<size_t>(i)].setTextValueSuffix(kCompUnit[i]);
+        applyFormat(m_compKnobs[static_cast<size_t>(i)], kCompDecimals[i]);
         setupLabel(m_compLabels[static_cast<size_t>(i)], kCompLabel[i]);
     }
 }
@@ -109,6 +133,19 @@ void DynamicsEditorComponent::rebuildAttachments()
     for (int i = 0; i < kNumCompKnobs; ++i)
         m_compAttach[static_cast<size_t>(i)] = std::make_unique<SliderAttach>(
             m_apvts, chParam(ch, kCompSuffix[i]), m_compKnobs[static_cast<size_t>(i)]);
+
+    // CLÉ : le SliderAttachment de JUCE remplace lui-même textFromValueFunction
+    // par le getText() du paramètre (qui, pour un param continu, sort 7 décimales
+    // « 4.0221348 »). On RÉIMPOSE donc NOTRE formatage APRÈS la création des
+    // attachments, puis on rafraîchit l'affichage. C'est le seul endroit où ça
+    // tient (le faire dans buildUI ne sert à rien : l'attachment l'écrase ensuite).
+    auto fmt = [](juce::Slider& k, int dp)
+    {
+        k.textFromValueFunction = [dp](double v) { return juce::String(v, dp); };
+        k.updateText();
+    };
+    for (int i = 0; i < kNumGateKnobs; ++i) fmt(m_gateKnobs[static_cast<size_t>(i)], kGateDecimals[i]);
+    for (int i = 0; i < kNumCompKnobs; ++i) fmt(m_compKnobs[static_cast<size_t>(i)], kCompDecimals[i]);
 }
 
 void DynamicsEditorComponent::setChannel(int ch)
@@ -138,8 +175,10 @@ void DynamicsEditorComponent::resized()
     b.removeFromTop(26);   // bandeau de titre (peint dans paint())
 
     const int gap = 8;
-    const int halfW = (b.getWidth() - gap) / 2;
-    m_gateArea = b.removeFromLeft(halfW);
+    // Le compresseur est plus large que le gate (il porte la courbe de transfert),
+    // comme sur le design : ~44 % pour le gate, ~56 % pour le compresseur.
+    const int gateW = juce::roundToInt((b.getWidth() - gap) * 0.44f);
+    m_gateArea = b.removeFromLeft(gateW);
     b.removeFromLeft(gap);
     m_compArea = b;
 
@@ -172,13 +211,21 @@ void DynamicsEditorComponent::resized()
         const int rows = 2, cols = 3;
         const int cw = a.getWidth() / cols;
         const int rh = a.getHeight() / rows;
+        const int kTextH    = 16;   // hauteur de la valeur sous le knob
+        const int kMaxDiam  = 78;   // diamètre max d'un knob (sinon trop gros)
         for (int i = 0; i < 6; ++i)
         {
             const int r = i / cols, c = i % cols;
             juce::Rectangle<int> cell(a.getX() + c * cw, a.getY() + r * rh, cw, rh);
             cell.reduce(6, 4);
             labels[static_cast<size_t>(i)].setBounds(cell.removeFromTop(14));
-            knobs[static_cast<size_t>(i)].setBounds(cell);
+            cell.removeFromTop(4);
+
+            // Knob carré centré + valeur dessous, taille bornée (kMaxDiam).
+            const int diam = juce::jmin(juce::jmin(cell.getWidth(), cell.getHeight() - kTextH), kMaxDiam);
+            juce::Rectangle<int> slot(0, 0, juce::jmax(diam, 56), diam + kTextH);
+            slot.setCentre(cell.getCentreX(), cell.getCentreY());
+            knobs[static_cast<size_t>(i)].setBounds(slot);
         }
     };
 
@@ -198,7 +245,10 @@ void DynamicsEditorComponent::paint(juce::Graphics& g)
     auto top = getLocalBounds().reduced(8).removeFromTop(22);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorCream));
     g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold));
-    g.drawText("DYNAMICS — " + m_channelName, top, juce::Justification::centredLeft);
+    // Point médian construit explicitement en UTF-8 (\xC2\xB7) pour éviter tout
+    // problème d'encodage du littéral source (sinon « Â· » s'affiche).
+    g.drawText("DYNAMICS  " + juce::String::fromUTF8("\xC2\xB7") + "  " + m_channelName,
+               top, juce::Justification::centredLeft);
 
     paintSection(g, m_gateArea, "GATE / EXPANDER",
                  juce::Colour(ConsoleLookAndFeel::kColorGreenBright));
@@ -290,6 +340,11 @@ void DynamicsEditorComponent::paintGrMeter(juce::Graphics& g, juce::Rectangle<in
     g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::plain));
     g.drawText(caption, cap, juce::Justification::centredLeft);
 
+    // Zone valeur dB à DROITE, séparée de la barre (sinon le texte est collé au
+    // bord droit de la barre). On réserve une colonne + un petit écart.
+    auto valRect = r.removeFromRight(64);
+    r.removeFromRight(8);   // écart barre ↔ valeur
+
     g.setColour(juce::Colour(0xFF0B110A));
     g.fillRoundedRectangle(r.toFloat(), 3.0f);
 
@@ -302,9 +357,11 @@ void DynamicsEditorComponent::paintGrMeter(juce::Graphics& g, juce::Rectangle<in
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorFrameLine));
     g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 3.0f, 1.0f);
 
+    // Valeur alignée à droite dans sa zone, avec une légère marge interne.
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorCream));
     g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain));
-    g.drawText("-" + juce::String(grDb, 1) + " dB", r, juce::Justification::centredRight);
+    g.drawText("-" + juce::String(grDb, 1) + " dB",
+               valRect.withTrimmedRight(4), juce::Justification::centredRight);
 }
 
 } // namespace mixme::console

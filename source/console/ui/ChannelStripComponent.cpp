@@ -146,6 +146,17 @@ void ChannelStripComponent::buildUI()
     m_soloButton.setComponentID("solo");
     m_soloButton.setClickingTogglesState(true);
     addAndMakeVisible(m_soloButton);
+
+    // ── Sélection fiable : tous les labels d'AFFICHAGE sont rendus transparents
+    // à la souris pour que le clic « tombe » jusqu'au mouseDown de la tranche.
+    // Un juce::Label intercepte la souris par défaut : sans ça, cliquer SUR le
+    // texte (nom, numéro, niveau…) avalait le clic et la sélection ne partait
+    // pas — d'où l'impression de sélection « qui ne marche pas ». Les contrôles
+    // interactifs (sliders, boutons) gardent évidemment leurs clics.
+    for (juce::Label* lbl : { &m_nameLabel, &m_numLabel, &m_trimValueLabel,
+                              &m_panLabel, &m_faderValueLabel, &m_levelLabel,
+                              &m_automixLabel })
+        lbl->setInterceptsMouseClicks(false, false);
 }
 
 // ── setChannelIndex — rebind vers un nouveau canal ────────────────────────────
@@ -447,14 +458,15 @@ void ChannelStripComponent::updateFaderLabel()
     m_faderValueLabel.setText(juce::String(val, 1), juce::dontSendNotification);
 }
 
-// ── mouseDown — clic sur l'en-tête déclenche la sélection ────────────────────
-void ChannelStripComponent::mouseDown(const juce::MouseEvent& e)
+// ── mouseDown — un clic n'importe où sur le corps de la tranche sélectionne ───
+void ChannelStripComponent::mouseDown(const juce::MouseEvent&)
 {
-    // Clic sur la zone en-tête (les 24 premiers pixels en hauteur) → sélection
-    const auto l = computeLayout();
-    if (e.y < l.headerH && onSelect)
+    // Tout clic qui atteint la tranche (donc PAS capté par un slider/bouton
+    // enfant) déclenche la sélection : en-tête, fond, ou n'importe quel label
+    // d'affichage (désormais transparents à la souris). Plus aucune zone morte,
+    // la sélection part à chaque clic sans dépendre de la position ni du timing.
+    if (onSelect)
         onSelect(m_channelIndex);
-    // Sinon : comportement par défaut (les enfants reçoivent leurs propres événements)
 }
 
 // ── Listeners ────────────────────────────────────────────────────────────────

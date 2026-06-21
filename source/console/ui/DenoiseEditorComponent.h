@@ -14,13 +14,16 @@
 // DenoiseEditorComponent — page VOICE DE-NOISE de la voie sélectionnée.
 //
 // Moteur unique = VoiceDenoiser (STFT, estimation de bruit AUTOMATIQUE par
-// minimum statistics + gain de Wiener decision-directed). Aucun « Learn » : on
-// branche, ça nettoie. Le moteur est activé GLOBALEMENT par le toggle ENABLE
-// (déclare la latence à l'hôte ; OFF par défaut = 0 latence). Réglages par voie :
-//   On · Threshold (sensibilité) · Reduction (atténuation max) · Smoothing.
-// + vu-mètre de réduction de gain (mirror getDenoiseReductionDb).
+// minimum statistics + gain de Wiener decision-directed). Aucun « Learn ».
 //
-// AUCUN accès DSP direct, AUCUN lock.
+// Paramètres par voie (alignés sur le cœur d'iZotope RX Spectral De-noise) :
+//   On · Threshold (sensibilité) · Reduction (atténuation max) · Smoothing.
+// Le LINK stéréo est sur la TRANCHE (page Mixme), car il appaire aussi gate/comp/EQ.
+//
+// Retour visuel (style NS1 / Acon) : graphe d'ATTÉNUATION défilant (réduction de
+// gain dans le temps) alimenté par le mirror getDenoiseReductionDb (~30 Hz).
+//
+// AUCUN accès DSP direct, AUCUN lock. (UI uniquement, message thread.)
 // =============================================================================
 
 namespace mixme::console {
@@ -41,7 +44,8 @@ public:
     void resized() override;
 
 private:
-    static constexpr int kNumKnobs = 3;  // threshold, reduction, smoothing
+    static constexpr int kNumKnobs    = 3;    // threshold, reduction, smoothing
+    static constexpr int kHistorySize = 256;  // historique d'atténuation (~8 s @30 Hz)
 
     using SliderAttach = juce::AudioProcessorValueTreeState::SliderAttachment;
     using ButtonAttach = juce::AudioProcessorValueTreeState::ButtonAttachment;
@@ -51,8 +55,8 @@ private:
     void rebuildAttachments();
     void styleKnob(juce::Slider& s);
 
-    void paintInfoPanel(juce::Graphics& g, juce::Rectangle<int> r) const;
-    void paintGrMeter(juce::Graphics& g, juce::Rectangle<int> r) const;
+    void paintPanel(juce::Graphics& g, juce::Rectangle<int> r) const;
+    void paintAttenuationGraph(juce::Graphics& g, juce::Rectangle<int> r) const;
 
     juce::AudioProcessorValueTreeState& m_apvts;
     ConsoleAudioProcessor&              m_processor;
@@ -66,8 +70,13 @@ private:
     std::unique_ptr<ButtonAttach> m_onAttach;
     std::array<std::unique_ptr<SliderAttach>, kNumKnobs> m_knobAttach;
 
+    // Réduction de gain courante + historique défilant (UI only, message thread).
     float m_grDb { 0.0f };
-    juce::Rectangle<int> m_infoArea, m_meterArea;
+    std::array<float, kHistorySize> m_grHistory {};  // dB de réduction
+    int   m_grHistoryHead { 0 };                     // prochaine case à écrire
+
+    // Zones calculées dans resized().
+    juce::Rectangle<int> m_panelArea, m_graphArea;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DenoiseEditorComponent)
 };

@@ -48,6 +48,36 @@ void ConsoleLookAndFeel::drawLinearSlider(juce::Graphics& g,
 
     if (style == juce::Slider::LinearVertical)
     {
+        // ── Fader master superposé au vu-mètre ────────────────────────────────
+        // componentID "masterfader" : on ne peint AUCUN fond (le vu-mètre est
+        // dessous et doit transparaître), seulement une poignée horizontale
+        // traversant toute la largeur à la position courante.
+        if (slider.getComponentID() == "masterfader")
+        {
+            const float thumbH = 18.0f;                       // 2× plus épais
+            const float thumbY = sliderPos - thumbH * 0.5f;
+            const float inset  = bounds.getWidth() * 0.22f;    // moins large
+            juce::Rectangle<float> thumb(bounds.getX() + inset, thumbY,
+                                         bounds.getWidth() - 2.0f * inset, thumbH);
+
+            // Liseré sombre pour détacher la poignée du mètre, puis cap crème.
+            g.setColour(juce::Colour(0xCC0B110A));
+            g.fillRoundedRectangle(thumb.expanded(0.0f, 1.0f), 2.0f);
+
+            juce::ColourGradient capGrad(juce::Colour(0xFFEAF6DD), thumb.getX(), thumb.getY(),
+                                         juce::Colour(0xFFB7C9A6), thumb.getX(), thumb.getBottom(), false);
+            g.setGradientFill(capGrad);
+            g.fillRoundedRectangle(thumb, 2.0f);
+            g.setColour(juce::Colour(0xFF1A2412));
+            g.drawRoundedRectangle(thumb, 2.0f, 1.0f);
+
+            // Ligne centrale de repère
+            g.setColour(juce::Colour(0xFF2A3A1C));
+            g.fillRect(thumb.getX() + 3.0f, thumb.getCentreY() - 0.5f,
+                       thumb.getWidth() - 6.0f, 1.5f);
+            return;
+        }
+
         // Fond du canal
         g.setColour(juce::Colour(kColorStripDark));
         g.fillRoundedRectangle(bounds, 3.0f);
@@ -286,11 +316,25 @@ void ConsoleLookAndFeel::drawButtonBackground(juce::Graphics& g,
     }
     else if (cid == "automixon")
     {
-        // Pilule ON/OFF du panneau gauche
+        // Pilule ON/OFF (verte)
         if (toggled)
         {
             fill   = juce::Colour(kColorGreen);
             border = juce::Colour(kColorGreenBright);
+        }
+        else
+        {
+            fill   = juce::Colour(kColorBtnOff);
+            border = juce::Colour(kColorBtnBorder);
+        }
+    }
+    else if (cid == "automixon_amber")
+    {
+        // Pilule ON/OFF ambre (compresseur)
+        if (toggled)
+        {
+            fill   = juce::Colour(kColorOrange);
+            border = juce::Colour(kColorAmber);
         }
         else
         {

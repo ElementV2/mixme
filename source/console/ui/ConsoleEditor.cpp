@@ -195,12 +195,19 @@ void ConsoleEditor::buildTopBar()
     m_viewDenoiseBtn.onClick = [this]() { switchMode(3); };
     addAndMakeVisible(m_viewDenoiseBtn);
 
-    // Wordmark MIXME (label sobre, vert pâle)
+    // Wordmark MIXME à droite de la top bar (PAS de « … »). Largeur suffisante
+    // dans resized() pour qu'il s'affiche en entier (ne plus tronquer en « ... »).
     m_logoLabel.setText("MIXME", juce::dontSendNotification);
     m_logoLabel.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 13.0f, juce::Font::bold));
     m_logoLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFEAF6DD));
+    m_logoLabel.setColour(juce::Label::backgroundColourId, juce::Colour(0x00000000));
     m_logoLabel.setJustificationType(juce::Justification::centred);
+    m_logoLabel.setBorderSize(juce::BorderSize<int>(0)); // pas de marge interne qui rognerait
+    m_logoLabel.setMinimumHorizontalScale(0.6f);         // s'ajuste au lieu de couper
     addAndMakeVisible(m_logoLabel);
+
+    // m_menuBtn non utilisé (le design ne veut pas de bouton « … »).
+    juce::ignoreUnused(m_menuBtn);
 }
 
 // =============================================================================
@@ -268,47 +275,40 @@ void ConsoleEditor::buildMasterPanel()
     m_masterTitle.setText("MASTER", juce::dontSendNotification);
     m_masterTitle.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold));
     m_masterTitle.setColour(juce::Label::textColourId, juce::Colour(0xFFEAF6DD));
-    m_masterTitle.setJustificationType(juce::Justification::centred);
+    m_masterTitle.setJustificationType(juce::Justification::centredLeft);
     m_masterPanel.addAndMakeVisible(m_masterTitle);
-
-    // LR / C / M (cosmétique)
-    m_lrBtn.setButtonText("LR");
-    m_lrBtn.setComponentID("automixon");
-    m_lrBtn.setClickingTogglesState(true);
-    m_lrBtn.setToggleState(true, juce::dontSendNotification);
-    m_masterPanel.addAndMakeVisible(m_lrBtn);
-
-    m_cBtn.setButtonText("C");
-    m_cBtn.setComponentID("layer");
-    m_cBtn.setClickingTogglesState(true);
-    m_masterPanel.addAndMakeVisible(m_cBtn);
-
-    m_mBtn.setButtonText("M");
-    m_mBtn.setComponentID("layer");
-    m_mBtn.setClickingTogglesState(true);
-    m_masterPanel.addAndMakeVisible(m_mBtn);
 
     m_masterMuteBtn.setButtonText("MUTE");
     m_masterMuteBtn.setComponentID("mastermute");
     m_masterMuteBtn.setClickingTogglesState(true);
     m_masterPanel.addAndMakeVisible(m_masterMuteBtn);
 
-    m_masterValueLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 22.0f, juce::Font::plain));
+    m_masterValueLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 23.0f, juce::Font::plain));
     m_masterValueLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFCFE9BF));
-    m_masterValueLabel.setJustificationType(juce::Justification::centred);
+    m_masterValueLabel.setJustificationType(juce::Justification::centredLeft);
     m_masterValueLabel.setComponentID("mono");
     m_masterValueLabel.setText("0.0", juce::dontSendNotification);
     m_masterPanel.addAndMakeVisible(m_masterValueLabel);
 
-    // Niveau de SORTIE master temps réel (dB), sous la valeur du fader.
+    // Niveau de SORTIE master temps réel (dB), à droite de la valeur du fader.
     m_masterMeterLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 12.0f, juce::Font::plain));
     m_masterMeterLabel.setColour(juce::Label::textColourId, juce::Colour(ConsoleLookAndFeel::kColorAmber));
-    m_masterMeterLabel.setJustificationType(juce::Justification::centred);
+    m_masterMeterLabel.setJustificationType(juce::Justification::centredLeft);
     m_masterMeterLabel.setComponentID("mono");
     m_masterMeterLabel.setText("-oo dB", juce::dontSendNotification);
     m_masterPanel.addAndMakeVisible(m_masterMeterLabel);
 
+    // Vu-mètre master (dessous) : ajouté AVANT le fader pour qu'il reste en fond,
+    // et transparent à la souris (c'est le fader au-dessus qui capte le drag).
+    m_masterMeterPainter.pMeterDb = &m_masterMeterDb;
+    m_masterMeterPainter.setInterceptsMouseClicks(false, false);
+    m_masterPanel.addAndMakeVisible(m_masterMeterPainter);
+
+    // Fader master intégré DANS le vu-mètre : componentID "masterfader" → le
+    // LookAndFeel ne peint que la poignée (pas de canal de fond), le vu-mètre
+    // transparaît dessous.
     m_masterFaderSlider.setSliderStyle(juce::Slider::LinearVertical);
+    m_masterFaderSlider.setComponentID("masterfader");
     m_masterFaderSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
     m_masterFaderSlider.setRange(-60.0, 10.0, 0.1);
     m_masterFaderSlider.setValue(0.0);
@@ -318,9 +318,6 @@ void ConsoleEditor::buildMasterPanel()
                                    juce::dontSendNotification);
     };
     m_masterPanel.addAndMakeVisible(m_masterFaderSlider);
-
-    m_masterMeterPainter.pMeterDb = &m_masterMeterDb;
-    m_masterPanel.addAndMakeVisible(m_masterMeterPainter);
 }
 
 // =============================================================================
@@ -421,6 +418,21 @@ void ConsoleEditor::paint(juce::Graphics& g)
     g.fillRoundedRectangle(topBarR.toFloat(), 7.0f);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorFrameLine));
     g.drawRoundedRectangle(topBarR.toFloat().reduced(0.5f), 7.0f, 1.0f);
+
+    // ── Boîtes de la colonne droite (MASTER haut / OVERRIDE / LAYERS) ─────────
+    // Aspect « panneau arrondi » identique au design. Les enfants (labels,
+    // boutons, fader, vu-mètre) sont peints par-dessus via leurs conteneurs.
+    auto drawPanelBox = [&g](const juce::Rectangle<int>& r)
+    {
+        if (r.isEmpty()) return;
+        g.setColour(juce::Colour(0xFF10160E));
+        g.fillRoundedRectangle(r.toFloat(), 8.0f);
+        g.setColour(juce::Colour(ConsoleLookAndFeel::kColorFrameLine));
+        g.drawRoundedRectangle(r.toFloat().reduced(0.5f), 8.0f, 1.0f);
+    };
+    drawPanelBox(m_masterBoxBounds);
+    drawPanelBox(m_ovrBoxBounds);
+    drawPanelBox(m_layersBoxBounds);
 }
 
 // =============================================================================
@@ -428,9 +440,12 @@ void ConsoleEditor::paint(juce::Graphics& g)
 //
 // Disposition :
 //   [ top bar 48 px ]
-//   [ strips (max) | master 128 px | right panel 130 px ]
+//   [ strips (max) | colonne droite unique ~200 px ]
 //
-// Le panneau gauche n'existe plus : les strips s'étendent de la gauche jusqu'au master.
+// Colonne droite (globale, toujours visible quel que soit le mode) empilée :
+//   MASTER (boîte haute, fader/vu-mètre dominant) / MUTE OVERRIDE / LAYERS.
+// Le panneau gauche n'existe plus : les strips/éditeurs s'étendent de la gauche
+// jusqu'à la colonne droite.
 // =============================================================================
 void ConsoleEditor::resized()
 {
@@ -443,63 +458,73 @@ void ConsoleEditor::resized()
     b.removeFromTop(gap);
 
     {
-        auto tb = topBar.reduced(4, 2);
+        // Boutons centrés verticalement dans la barre (hauteur fixe ~28 px),
+        // marge gauche/droite plus généreuse → aspect « épuré » du design.
+        const int btnH = 28;
+        auto tb = topBar.reduced(8, (topBarH - btnH) / 2);
 
-        // Droite : wordmark MIXME (~56 px)
-        m_logoLabel.setBounds(tb.removeFromRight(56).reduced(0, 1));
-        tb.removeFromRight(8);
+        // Droite : wordmark MIXME. ATTENTION : le LookAndFeel (getLabelFont) cale
+        // la police sur la HAUTEUR du label (height-2). On lui donne donc une
+        // hauteur modérée (~20 px) centrée verticalement — sinon le texte est
+        // étiré sur toute la barre. Largeur large (84) pour ne pas tronquer.
+        m_logoLabel.setBounds(tb.removeFromRight(84).reduced(0, 4));
+        tb.removeFromRight(10);
 
         // Gauche : PRESET + CLR SOLO
-        // "PRESET" 6 chars bold ~48 px → 58 px
-        m_presetBtn.setBounds(tb.removeFromLeft(58).reduced(0, 1));
-        tb.removeFromLeft(4);
-        // "CLR SOLO" 8 chars bold ~62 px → 70 px
-        m_clearSoloBtn.setBounds(tb.removeFromLeft(70).reduced(0, 1));
+        m_presetBtn.setBounds(tb.removeFromLeft(62));
+        tb.removeFromLeft(6);
+        m_clearSoloBtn.setBounds(tb.removeFromLeft(72));
         tb.removeFromLeft(6);
 
-        // MODE DE SORTIE : "OUT: STEMS" (le plus long) ~78 px → 86 px
-        m_outModeBtn.setBounds(tb.removeFromLeft(86).reduced(0, 1));
-        tb.removeFromLeft(8);
+        // MODE DE SORTIE : "OUT: STEMS" (le plus long)
+        m_outModeBtn.setBounds(tb.removeFromLeft(88));
+        tb.removeFromLeft(14);
 
         // Bascule de vue [ Mixme | EQ | Gate/Comp | Denoise ] côte à côte.
-        const int viewBtnGap = 2;
+        const int viewBtnGap = 4;
         auto addViewBtn = [&](juce::TextButton& btn, int w)
         {
-            btn.setBounds(tb.removeFromLeft(w).reduced(0, 1));
+            btn.setBounds(tb.removeFromLeft(w));
             tb.removeFromLeft(viewBtnGap);
         };
-        addViewBtn(m_viewMixmeBtn,   64);
-        addViewBtn(m_viewDynEQBtn,   44);
-        addViewBtn(m_viewDynBtn,     84);
-        addViewBtn(m_viewDenoiseBtn, 72);
-        // Le reste de tb est vide (espace entre les contrôles gauche et le logo)
+        addViewBtn(m_viewMixmeBtn,   66);
+        addViewBtn(m_viewDynEQBtn,   46);
+        addViewBtn(m_viewDynBtn,     88);
+        addViewBtn(m_viewDenoiseBtn, 76);
+        // Le reste de tb est vide (espace entre les contrôles gauche et le « … »)
     }
 
-    // ── Panneaux latéraux : largeurs fixes, écrêtées si la fenêtre est très étroite.
+    // ── Colonne droite UNIQUE (globale) : MASTER (haut) / OVERRIDE / LAYERS ───
+    // Une seule colonne empilée verticalement (design). Les boîtes du bas
+    // (MUTE OVERRIDE + LAYERS) ont une hauteur fixe ; la boîte MASTER prend tout
+    // le reste → elle est nettement plus haute (« 3× ») que dans la maquette.
     const int totalW    = b.getWidth();
-    const int targetR   = 130;  // panneau droit (MUTE OVERRIDE + 4 LAYERS)
-    const int targetM   = 128;  // master
+    const int targetCol = 160;  // largeur de la colonne droite (réduite ~20%)
     const int minStrips = 300;  // plancher absolu pour la zone strips
-    const int panelsW   = targetR + targetM + gap * 2;
-    const int available = totalW - panelsW;
+    int colW = targetCol;
+    if (totalW - colW - gap < minStrips)
+        colW = juce::jmax(150, totalW - minStrips - gap);
 
-    int rightW, masterW;
-    if (available >= minStrips)
-    {
-        rightW = targetR; masterW = targetM;
-    }
-    else
-    {
-        const float ratio = (float)(totalW - minStrips - gap * 2) / (float)(targetR + targetM);
-        rightW  = juce::jmax(80, (int)(targetR * ratio));
-        masterW = juce::jmax(80, (int)(targetM * ratio));
-    }
+    auto rightCol = b.removeFromRight(colW);
+    b.removeFromRight(gap);
+    auto stripsCol = b; // toute la largeur restante pour les 16 strips / éditeurs
 
-    auto rightCol  = b.removeFromRight(rightW);
-    b.removeFromRight(gap);
-    auto masterCol = b.removeFromRight(masterW);
-    b.removeFromRight(gap);
-    auto stripsCol = b; // toute la largeur restante pour les 16 strips
+    // Découpe verticale de la colonne droite : LAYERS et OVERRIDE en bas (fixes),
+    // MASTER occupe le reste (haut).
+    const int boxGap     = 6;
+    const int layersBoxH = 152;   // titre + 4 boutons CH
+    const int ovrBoxH    = 108;   // titre + 3 lignes a/b/c (M/O)
+
+    auto layersBox = rightCol.removeFromBottom(layersBoxH);
+    rightCol.removeFromBottom(boxGap);
+    auto ovrBox    = rightCol.removeFromBottom(ovrBoxH);
+    rightCol.removeFromBottom(boxGap);
+    auto masterCol = rightCol;    // reste = MASTER (haut)
+
+    // Mémorise les rectangles pour le fond peint dans paint().
+    m_masterBoxBounds = masterCol;
+    m_ovrBoxBounds    = ovrBox;
+    m_layersBoxBounds = layersBox;
 
     // ── ZONE CENTRALE (strips OU EqEditor selon le mode) ────────────────────
     m_stripsArea.setBounds(stripsCol);
@@ -649,73 +674,71 @@ void ConsoleEditor::resized()
         }
     }
 
-    // ── MASTER ─────────────────────────────────────────────────────────────
+    // ── MASTER (boîte haute) ──────────────────────────────────────────────────
+    // Ordre : titre · grande valeur de fader (+ niveau live) · MUTE · fader/vu-mètre
+    // Le fader/vu-mètre prend tout le reste de la boîte → très haut.
     m_masterPanel.setBounds(masterCol);
     {
-        auto mb = m_masterPanel.getLocalBounds().reduced(4);
+        auto mb = m_masterPanel.getLocalBounds().reduced(12, 12);
 
-        m_masterTitle.setBounds(mb.removeFromTop(20));
-        mb.removeFromTop(4);
+        m_masterTitle.setBounds(mb.removeFromTop(18));
+        mb.removeFromTop(6);
 
-        auto lrcm = mb.removeFromTop(24);
-        const int lrcmW = juce::jmax(1, lrcm.getWidth() / 3);
-        m_lrBtn.setBounds(lrcm.removeFromLeft(lrcmW).reduced(1));
-        m_cBtn.setBounds(lrcm.removeFromLeft(lrcmW).reduced(1));
-        m_mBtn.setBounds(lrcm.reduced(1));
-        mb.removeFromTop(4);
+        // Grande valeur (consigne) sur sa propre ligne, puis niveau de sortie live
+        // (dB) en dessous : chaque label dispose de toute la largeur → pas de
+        // troncature (« ... ») même dans la colonne plus étroite.
+        m_masterValueLabel.setBounds(mb.removeFromTop(28));
+        m_masterMeterLabel.setBounds(mb.removeFromTop(16));
+        mb.removeFromTop(8);
 
-        m_masterMuteBtn.setBounds(mb.removeFromTop(28));
-        mb.removeFromTop(4);
-        m_masterValueLabel.setBounds(mb.removeFromTop(22));
-        m_masterMeterLabel.setBounds(mb.removeFromTop(15));   // niveau de sortie live
-        mb.removeFromTop(4);
+        m_masterMuteBtn.setBounds(mb.removeFromTop(30));
+        mb.removeFromTop(10);
 
-        const int faderW = juce::jmax(10, juce::jmin(34, mb.getWidth() / 2));
-        m_masterFaderSlider.setBounds(mb.getX(), mb.getY(), faderW, mb.getHeight());
-        const int meterX = mb.getX() + faderW + 4;
-        const int meterW = juce::jmax(1, mb.getWidth() - faderW - 4);
-        m_masterMeterPainter.setBounds(meterX, mb.getY(), meterW, mb.getHeight());
+        // Fader intégré DANS le vu-mètre stéréo : mêmes bounds, fader au-dessus.
+        m_masterMeterPainter.setBounds(mb);
+        m_masterFaderSlider.setBounds(mb);
+        m_masterFaderSlider.toFront(false);
     }
 
-    // ── RIGHT PANEL (MUTE OVERRIDE + LAYERS) ─────────────────────────────────
-    m_rightPanel.setBounds(rightCol);
+    // ── OVERRIDE + LAYERS (deux boîtes du bas, conteneur unique m_rightPanel) ──
+    // m_rightPanel couvre l'union des deux boîtes ; on dessine les deux fonds
+    // arrondis dans paint() et on dispose les enfants dans chaque sous-boîte.
+    m_rightPanel.setBounds(ovrBox.getUnion(layersBox));
     {
-        auto rb = m_rightPanel.getLocalBounds().reduced(4);
+        const int w = m_rightPanel.getWidth();
 
-        // ── MUTE OVERRIDE ────────────────────────────────────────────────────
+        // ── MUTE OVERRIDE (sous-boîte haute, locale) ─────────────────────────
+        auto rb = juce::Rectangle<int>(0, 0, w, ovrBoxH).reduced(10, 8);
         m_ovrTitle.setBounds(rb.removeFromTop(12));
-        rb.removeFromTop(3);
+        rb.removeFromTop(4);
 
-        const int ovrRowH = 20;
-        // Largeur disponible après pastille (20 px) + gap (2 px)
-        // Deux boutons M et O côte à côte dans le reste
+        const int ovrRowH = 22;
         auto layoutOvrRow = [&](juce::Label& lbl, juce::TextButton& mb2, juce::TextButton& ob)
         {
             auto row = rb.removeFromTop(ovrRowH);
-            lbl.setBounds(row.removeFromLeft(20));
-            row.removeFromLeft(2);
-            const int halfW = juce::jmax(1, (row.getWidth() - 2) / 2);
+            lbl.setBounds(row.removeFromLeft(22));
+            row.removeFromLeft(3);
+            const int halfW = juce::jmax(1, (row.getWidth() - 3) / 2);
             mb2.setBounds(row.removeFromLeft(halfW));
-            row.removeFromLeft(2);
+            row.removeFromLeft(3);
             ob.setBounds(row);
-            rb.removeFromTop(3);
+            rb.removeFromTop(4);
         };
 
         layoutOvrRow(m_ovrLabelA, m_ovrMuteA, m_ovrOvrA);
         layoutOvrRow(m_ovrLabelB, m_ovrMuteB, m_ovrOvrB);
         layoutOvrRow(m_ovrLabelC, m_ovrMuteC, m_ovrOvrC);
 
-        rb.removeFromTop(8);
+        // ── LAYERS (sous-boîte basse, locale) ────────────────────────────────
+        auto lb = juce::Rectangle<int>(0, ovrBoxH + boxGap, w, layersBoxH).reduced(10, 8);
+        m_layersTitle.setBounds(lb.removeFromTop(14));
+        lb.removeFromTop(4);
 
-        // ── LAYERS (4 banques CH) ─────────────────────────────────────────────
-        m_layersTitle.setBounds(rb.removeFromTop(14));
-        rb.removeFromTop(2);
-
-        const int layerBtnH = 24;
+        const int layerBtnH = 26;
         auto layoutLayer = [&](juce::TextButton& btn)
         {
-            btn.setBounds(rb.removeFromTop(layerBtnH));
-            rb.removeFromTop(3);
+            btn.setBounds(lb.removeFromTop(layerBtnH));
+            lb.removeFromTop(4);
         };
 
         layoutLayer(m_layerCH1);
@@ -723,6 +746,8 @@ void ConsoleEditor::resized()
         layoutLayer(m_layerCH33);
         layoutLayer(m_layerCH49);
     }
+
+    repaint(); // re-peint les fonds des boîtes (rectangles recalculés)
 }
 
 // =============================================================================

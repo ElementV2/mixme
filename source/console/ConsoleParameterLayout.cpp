@@ -23,23 +23,23 @@
 //     ch<N>_mute     Bool                  déf false
 //     ch<N>_solo     Bool                  déf false
 //     ch<N>_eqOn        Bool                  déf false            (PHASE 4b-3)
-//     ch<N>_eqHpfFreq   Float 20..500 Hz      déf 80    (skew log)
+//     ch<N>_eqHpfFreq   Float 20..20000 Hz    déf 80    (skew log, plage pleine)
 //     ch<N>_eqHpfSlope  Choice {Off,12,24}    déf Off (0)
-//     ch<N>_eqLfFreq    Float 30..1000 Hz     déf 100   (skew log)
+//     ch<N>_eqLfFreq    Float 20..20000 Hz    déf 100   (skew log, plage pleine)
 //     ch<N>_eqLfGain    Float -18..+18 dB     déf 0
 //     ch<N>_eqLfQ       Float 0.3..8          déf 0.7   (skew)
 //     ch<N>_eqLfShelf   Bool                  déf true (low-shelf)
-//     ch<N>_eqLmfFreq   Float 100..4000 Hz    déf 500   (skew log)
+//     ch<N>_eqLmfFreq   Float 20..20000 Hz    déf 500   (skew log, plage pleine)
 //     ch<N>_eqLmfGain   Float -18..+18 dB     déf 0
 //     ch<N>_eqLmfQ      Float 0.3..8          déf 1     (skew)
-//     ch<N>_eqHmfFreq   Float 500..12000 Hz   déf 2000  (skew log)
+//     ch<N>_eqHmfFreq   Float 20..20000 Hz    déf 2000  (skew log, plage pleine)
 //     ch<N>_eqHmfGain   Float -18..+18 dB     déf 0
 //     ch<N>_eqHmfQ      Float 0.3..8          déf 1     (skew)
-//     ch<N>_eqHfFreq    Float 1000..20000 Hz  déf 8000  (skew log)
+//     ch<N>_eqHfFreq    Float 20..20000 Hz    déf 8000  (skew log, plage pleine)
 //     ch<N>_eqHfGain    Float -18..+18 dB     déf 0
 //     ch<N>_eqHfQ       Float 0.3..8          déf 0.7   (skew)
 //     ch<N>_eqHfShelf   Bool                  déf true (high-shelf)
-//     ch<N>_eqLpfFreq   Float 1000..20000 Hz  déf 18000 (skew log)
+//     ch<N>_eqLpfFreq   Float 20..20000 Hz    déf 18000 (skew log, plage pleine)
 //     ch<N>_eqLpfSlope  Choice {Off,12,24}    déf Off (0)
 //   GLOBAUX :
 //     masterGain  Float -60..+10 dB  déf 0
@@ -99,6 +99,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
     using namespace mixme::console::params;
 
     const int v = kParamVersion;
+
+    // Format d'affichage propre pour les params CONTINUS (intervalle 0). Sans ça,
+    // AudioParameterFloat::getText() sort 7 décimales (« 4.0221348 », « 119.999… »)
+    // — et c'est ce texte que la textbox du slider affiche, surtout pendant le drag.
+    // decimals = nombre de décimales voulu. Retourne des attributs prêts à l'emploi.
+    auto fmtAttr = [](int decimals, const char* label = nullptr)
+    {
+        auto attrs = AudioParameterFloatAttributes().withStringFromValueFunction(
+            [decimals](float value, int) { return juce::String(value, decimals); });
+        if (label != nullptr) attrs = attrs.withLabel(label);
+        return attrs;
+    };
 
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
     // 13 globaux (5 + 6 masters de groupe + 1 dnEnable + 1 mixOut) + 47 par canal × 64
@@ -242,7 +254,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqHpfFreq), v },
             prefix + "EQ HPF Freq",
-            freqRangeHz(20.0f, 500.0f),
+            freqRangeHz(20.0f, 20000.0f),
             80.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -256,7 +268,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqLfFreq), v },
             prefix + "EQ LF Freq",
-            freqRangeHz(30.0f, 1000.0f),
+            freqRangeHz(20.0f, 20000.0f),
             100.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -283,7 +295,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqLmfFreq), v },
             prefix + "EQ LMF Freq",
-            freqRangeHz(100.0f, 4000.0f),
+            freqRangeHz(20.0f, 20000.0f),
             500.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -305,7 +317,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqHmfFreq), v },
             prefix + "EQ HMF Freq",
-            freqRangeHz(500.0f, 12000.0f),
+            freqRangeHz(20.0f, 20000.0f),
             2000.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -327,7 +339,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqHfFreq), v },
             prefix + "EQ HF Freq",
-            freqRangeHz(1000.0f, 20000.0f),
+            freqRangeHz(20.0f, 20000.0f),
             8000.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -354,7 +366,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChEqLpfFreq), v },
             prefix + "EQ LPF Freq",
-            freqRangeHz(1000.0f, 20000.0f),
+            freqRangeHz(20.0f, 20000.0f),
             18000.0f,
             AudioParameterFloatAttributes().withLabel("Hz")));
 
@@ -377,19 +389,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
             AudioParameterFloatAttributes().withLabel("dB")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChGateRatio), v }, prefix + "Gate Ratio",
-            qRange(1.0f, 20.0f, 4.0f), 3.0f));
+            qRange(1.0f, 20.0f, 4.0f), 3.0f, fmtAttr(1)));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChGateAttack), v }, prefix + "Gate Attack",
-            timeRangeMs(0.1f, 50.0f, 5.0f), 1.0f,
-            AudioParameterFloatAttributes().withLabel("ms")));
+            timeRangeMs(0.1f, 50.0f, 5.0f), 1.0f, fmtAttr(1, "ms")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChGateHold), v }, prefix + "Gate Hold",
-            timeRangeMs(0.0f, 500.0f, 50.0f), 50.0f,
-            AudioParameterFloatAttributes().withLabel("ms")));
+            timeRangeMs(0.0f, 500.0f, 50.0f), 50.0f, fmtAttr(0, "ms")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChGateRelease), v }, prefix + "Gate Release",
-            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f,
-            AudioParameterFloatAttributes().withLabel("ms")));
+            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f, fmtAttr(0, "ms")));
 
         // ── COMPRESSEUR (PHASE 4c) ────────────────────────────────────────────
         p.push_back(std::make_unique<AudioParameterBool>(
@@ -400,15 +409,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
             AudioParameterFloatAttributes().withLabel("dB")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChCompRatio), v }, prefix + "Comp Ratio",
-            qRange(1.0f, 20.0f, 4.0f), 3.0f));
+            qRange(1.0f, 20.0f, 4.0f), 3.0f, fmtAttr(1)));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChCompAttack), v }, prefix + "Comp Attack",
-            timeRangeMs(0.1f, 100.0f, 10.0f), 10.0f,
-            AudioParameterFloatAttributes().withLabel("ms")));
+            timeRangeMs(0.1f, 100.0f, 10.0f), 10.0f, fmtAttr(0, "ms")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChCompRelease), v }, prefix + "Comp Release",
-            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f,
-            AudioParameterFloatAttributes().withLabel("ms")));
+            timeRangeMs(5.0f, 1000.0f, 120.0f), 120.0f, fmtAttr(0, "ms")));
         p.push_back(std::make_unique<AudioParameterFloat>(
             ParameterID { chParam(ch, kChCompKnee), v }, prefix + "Comp Knee",
             NormalisableRange<float>(0.0f, 24.0f, 0.1f), 6.0f,

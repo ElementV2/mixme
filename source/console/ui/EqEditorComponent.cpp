@@ -162,13 +162,13 @@ void EqEditorComponent::buildUI()
     auto onChange = [this]() { computeCurve(); repaint(); };
 
     // ── HPF ──────────────────────────────────────────────────────────────────
-    setupEqSlider(m_hpfFreqSlider, colHpf, 20.0, 500.0, 1.0, onChange);
+    setupEqSlider(m_hpfFreqSlider, colHpf, 20.0, 20000.0, 1.0, onChange);
     addAndMakeVisible(m_hpfFreqSlider);
     setupSlopeCombo(m_hpfSlopeCombo, colHpf, onChange);
     addAndMakeVisible(m_hpfSlopeCombo);
 
     // ── LF ───────────────────────────────────────────────────────────────────
-    setupEqSlider(m_lfFreqSlider, colLf,  30.0,  1000.0, 1.0, onChange);
+    setupEqSlider(m_lfFreqSlider, colLf,  20.0,  20000.0, 1.0, onChange);
     addAndMakeVisible(m_lfFreqSlider);
     setupEqSlider(m_lfGainSlider, colLf, -18.0,  18.0,   0.1, onChange);
     addAndMakeVisible(m_lfGainSlider);
@@ -177,7 +177,7 @@ void EqEditorComponent::buildUI()
     setupShelfToggle(m_lfShelfBtn, colLf, *this, onChange);
 
     // ── LMF ──────────────────────────────────────────────────────────────────
-    setupEqSlider(m_lmfFreqSlider, colLmf, 100.0,  4000.0, 1.0, onChange);
+    setupEqSlider(m_lmfFreqSlider, colLmf, 20.0,  20000.0, 1.0, onChange);
     addAndMakeVisible(m_lmfFreqSlider);
     setupEqSlider(m_lmfGainSlider, colLmf, -18.0,   18.0,  0.1, onChange);
     addAndMakeVisible(m_lmfGainSlider);
@@ -185,7 +185,7 @@ void EqEditorComponent::buildUI()
     addAndMakeVisible(m_lmfQSlider);
 
     // ── HMF ──────────────────────────────────────────────────────────────────
-    setupEqSlider(m_hmfFreqSlider, colHmf,  500.0, 12000.0, 1.0, onChange);
+    setupEqSlider(m_hmfFreqSlider, colHmf,  20.0, 20000.0, 1.0, onChange);
     addAndMakeVisible(m_hmfFreqSlider);
     setupEqSlider(m_hmfGainSlider, colHmf,  -18.0,   18.0,  0.1, onChange);
     addAndMakeVisible(m_hmfGainSlider);
@@ -193,7 +193,7 @@ void EqEditorComponent::buildUI()
     addAndMakeVisible(m_hmfQSlider);
 
     // ── HF ───────────────────────────────────────────────────────────────────
-    setupEqSlider(m_hfFreqSlider, colHf, 1000.0, 20000.0, 1.0, onChange);
+    setupEqSlider(m_hfFreqSlider, colHf, 20.0, 20000.0, 1.0, onChange);
     addAndMakeVisible(m_hfFreqSlider);
     setupEqSlider(m_hfGainSlider, colHf,  -18.0,   18.0,  0.1, onChange);
     addAndMakeVisible(m_hfGainSlider);
@@ -202,7 +202,7 @@ void EqEditorComponent::buildUI()
     setupShelfToggle(m_hfShelfBtn, colHf, *this, onChange);
 
     // ── LPF ──────────────────────────────────────────────────────────────────
-    setupEqSlider(m_lpfFreqSlider, colLpf, 1000.0, 20000.0, 1.0, onChange);
+    setupEqSlider(m_lpfFreqSlider, colLpf, 20.0, 20000.0, 1.0, onChange);
     addAndMakeVisible(m_lpfFreqSlider);
     setupSlopeCombo(m_lpfSlopeCombo, colLpf, onChange);
     addAndMakeVisible(m_lpfSlopeCombo);
@@ -412,16 +412,16 @@ void EqEditorComponent::computeCurve()
     // HPF : 0, 1 ou 2 biquads cascadés
     dsp::Biquad bHpf1, bHpf2;
     if (hpfSlope == 1)
-        bHpf1.setHighpass(juce::jlimit(20.0f, 500.0f, hpfFreq), 0.707f, sr);
+        bHpf1.setHighpass(juce::jlimit(kFreqMin, kFreqMax, hpfFreq), 0.707f, sr);
     else if (hpfSlope == 2)
     {
-        bHpf1.setHighpass(juce::jlimit(20.0f, 500.0f, hpfFreq), kButterQ1, sr);
-        bHpf2.setHighpass(juce::jlimit(20.0f, 500.0f, hpfFreq), kButterQ2, sr);
+        bHpf1.setHighpass(juce::jlimit(kFreqMin, kFreqMax, hpfFreq), kButterQ1, sr);
+        bHpf2.setHighpass(juce::jlimit(kFreqMin, kFreqMax, hpfFreq), kButterQ2, sr);
     }
 
     // LF
     dsp::Biquad bLf;
-    const float lfFreqC = juce::jlimit(30.0f,  1000.0f, lfFreq);
+    const float lfFreqC = juce::jlimit(kFreqMin, kFreqMax, lfFreq);
     const float lfQc    = juce::jlimit(0.3f,   8.0f,    lfQ);
     if (lfShelf)
         bLf.setLowShelf(lfFreqC,  lfGain,  kShelfQ, sr);
@@ -430,19 +430,19 @@ void EqEditorComponent::computeCurve()
 
     // LMF
     dsp::Biquad bLmf;
-    bLmf.setPeaking(juce::jlimit(100.0f,  4000.0f, lmfFreq),
+    bLmf.setPeaking(juce::jlimit(kFreqMin, kFreqMax, lmfFreq),
                     lmfGain,
                     juce::jlimit(0.3f, 8.0f, lmfQ), sr);
 
     // HMF
     dsp::Biquad bHmf;
-    bHmf.setPeaking(juce::jlimit(500.0f, 12000.0f, hmfFreq),
+    bHmf.setPeaking(juce::jlimit(kFreqMin, kFreqMax, hmfFreq),
                     hmfGain,
                     juce::jlimit(0.3f, 8.0f, hmfQ), sr);
 
     // HF
     dsp::Biquad bHf;
-    const float hfFreqC = juce::jlimit(1000.0f, 20000.0f, hfFreq);
+    const float hfFreqC = juce::jlimit(kFreqMin, kFreqMax, hfFreq);
     const float hfQc    = juce::jlimit(0.3f,    8.0f,     hfQ);
     if (hfShelf)
         bHf.setHighShelf(hfFreqC, hfGain, kShelfQ, sr);
@@ -452,11 +452,11 @@ void EqEditorComponent::computeCurve()
     // LPF : 0, 1 ou 2 biquads cascadés
     dsp::Biquad bLpf1, bLpf2;
     if (lpfSlope == 1)
-        bLpf1.setLowpass(juce::jlimit(1000.0f, 20000.0f, lpfFreq), 0.707f, sr);
+        bLpf1.setLowpass(juce::jlimit(kFreqMin, kFreqMax, lpfFreq), 0.707f, sr);
     else if (lpfSlope == 2)
     {
-        bLpf1.setLowpass(juce::jlimit(1000.0f, 20000.0f, lpfFreq), kButterQ1, sr);
-        bLpf2.setLowpass(juce::jlimit(1000.0f, 20000.0f, lpfFreq), kButterQ2, sr);
+        bLpf1.setLowpass(juce::jlimit(kFreqMin, kFreqMax, lpfFreq), kButterQ1, sr);
+        bLpf2.setLowpass(juce::jlimit(kFreqMin, kFreqMax, lpfFreq), kButterQ2, sr);
     }
 
     // Calcule la magnitude combinée sur kNumCurvePoints points log
