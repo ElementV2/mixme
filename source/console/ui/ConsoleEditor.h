@@ -103,6 +103,9 @@ private:
     // banc suivant (frontière basse), pour détecter les changements inter-banc.
     bool m_lastBoundaryLinkPrev { false };   // link de layerOffset-1 (banc précédent)
     bool m_lastBoundaryLinkNext { false };   // link de layerOffset+15 (fin du banc)
+    // Nombre de canaux actifs au dernier tick : si l'hôte ajoute/retire des pistes,
+    // on rafraîchit la grise/dégrise des tranches sans attendre un changement de layer.
+    int m_lastNumActive { -1 };
 
     ConsoleLookAndFeel m_laf;
 

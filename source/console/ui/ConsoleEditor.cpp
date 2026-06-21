@@ -798,6 +798,19 @@ void ConsoleEditor::timerCallback()
         // Si l'une d'elles change, cela peut créer/détruire un lien inter-banc.
         const int numActive = m_processor.getConsoleNumChannels();
 
+        // L'hôte a ajouté/retiré des pistes -> rafraîchir IMMÉDIATEMENT la grise/
+        // dégrise des tranches (setInactive = léger, pas de rebind d'attachments),
+        // sans attendre un changement de layer. resized() ré-applique ensuite la
+        // fusion/visibilité (qui dépend du nombre de voies actives).
+        if (numActive != m_lastNumActive)
+        {
+            m_lastNumActive = numActive;
+            for (int i = 0; i < kNumStrips; ++i)
+                if (m_strips[i])
+                    m_strips[i]->setInactive((m_layerOffset + i) >= numActive);
+            resized();
+        }
+
         int mask = 0;
         for (int i = 0; i < kNumStrips; ++i)
             if (channelLinkOn(m_layerOffset + i)) mask |= (1 << i);
