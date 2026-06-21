@@ -3,7 +3,7 @@
 #include "../ConsoleParameterIDs.h"
 
 // =============================================================================
-// ConsoleEditor.cpp — éditeur principal de MixMeConsole (Phase 5 — remaniement).
+// ConsoleEditor.cpp — éditeur principal de MixMe (Phase 5 — remaniement).
 //
 // Layout simplifié :
 //   Top bar épurée : PRESET · CLR SOLO · [ Mixme | Dyn/EQ ] · MIXME
@@ -73,6 +73,11 @@ ConsoleEditor::ConsoleEditor(ConsoleAudioProcessor& processor)
     m_masterMuteAttach  = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
                               processor.getAPVTS(), kMasterMute, m_masterMuteBtn);
 
+    // MODE DE SORTIE MIX / STEMS : toggle attaché à kMixOut. Le texte du bouton est
+    // mis à jour sur changement d'état (et au timer) pour rester lisible.
+    m_outModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
+                          processor.getAPVTS(), kMixOut, m_outModeBtn);
+
     // Attachments groupe MUTE OVERRIDE (déplacés depuis l'ex-panneau gauche,
     // toujours attachés aux mêmes paramètres APVTS kGroupMuteA/B/C, kGroupOverrideA/B/C)
     m_groupMuteAAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
@@ -105,6 +110,8 @@ ConsoleEditor::~ConsoleEditor()
     m_groupMuteCAttach.reset();
     m_groupMuteBAttach.reset();
     m_groupMuteAAttach.reset();
+
+    m_outModeAttach.reset();
 
     m_masterMuteAttach.reset();
     m_masterFaderAttach.reset();
@@ -144,6 +151,19 @@ void ConsoleEditor::buildTopBar()
         }
     };
     addAndMakeVisible(m_clearSoloBtn);
+
+    // MODE DE SORTIE MIX / STEMS (toggle attaché à kMixOut). ON = MIX (somme stéréo
+    // sur 1/2), OFF = STEMS (par-voie). Le texte reflète l'état d'un coup d'œil.
+    m_outModeBtn.setComponentID("topbar");
+    m_outModeBtn.setClickingTogglesState(true);
+    m_outModeBtn.onStateChange = [this]()
+    {
+        m_outModeBtn.setButtonText(m_outModeBtn.getToggleState() ? "OUT: MIX"
+                                                                 : "OUT: STEMS");
+    };
+    // Texte initial cohérent avec l'état courant (réglé par l'attachment ensuite).
+    m_outModeBtn.setButtonText(m_outModeBtn.getToggleState() ? "OUT: MIX" : "OUT: STEMS");
+    addAndMakeVisible(m_outModeBtn);
 
     // Bascule de vue : Mixme (strips) / Dyn/EQ
     // Bouton Mixme : actif par défaut, componentID "modeselector" pour le style LAF
@@ -435,6 +455,10 @@ void ConsoleEditor::resized()
         tb.removeFromLeft(4);
         // "CLR SOLO" 8 chars bold ~62 px → 70 px
         m_clearSoloBtn.setBounds(tb.removeFromLeft(70).reduced(0, 1));
+        tb.removeFromLeft(6);
+
+        // MODE DE SORTIE : "OUT: STEMS" (le plus long) ~78 px → 86 px
+        m_outModeBtn.setBounds(tb.removeFromLeft(86).reduced(0, 1));
         tb.removeFromLeft(8);
 
         // Bascule de vue [ Mixme | EQ | Gate/Comp | Denoise ] côte à côte.
@@ -609,6 +633,7 @@ void ConsoleEditor::selectChannel(int globalChannel)
     if (m_selectedChannel == globalChannel) return;
     m_selectedChannel = globalChannel;
 
+    // Halo de sélection : opération LÉGÈRE (juste un repaint par tranche).
     for (int i = 0; i < kNumStrips; ++i)
     {
         if (m_strips[i])
@@ -616,9 +641,17 @@ void ConsoleEditor::selectChannel(int globalChannel)
     }
 
     m_processor.setAnalyzerChannel(globalChannel);
-    if (m_eqEditor)      m_eqEditor->setChannel(globalChannel);
-    if (m_dynEditor)     m_dynEditor->setChannel(globalChannel);
-    if (m_denoiseEditor) m_denoiseEditor->setChannel(globalChannel);
+
+    // Resynchroniser UNIQUEMENT l'éditeur visible. En vue Mixme (le seul endroit où
+    // l'on peut cliquer pour sélectionner) AUCUN éditeur n'est visible -> zéro rebind.
+    // Avant, on appelait setChannel() sur les 3 éditeurs à chaque clic : ~40
+    // attachments APVTS détruits/recréés en synchrone, ce qui saccadait le message
+    // thread et faisait « perdre » les clics rapprochés (le halo ne bougeait pas).
+    // Les éditeurs cachés se resynchronisent sur m_selectedChannel dans switchMode()
+    // au moment où l'on bascule sur leur vue.
+    if      (m_eqEditor      && m_eqEditor->isVisible())      m_eqEditor->setChannel(globalChannel);
+    else if (m_dynEditor     && m_dynEditor->isVisible())     m_dynEditor->setChannel(globalChannel);
+    else if (m_denoiseEditor && m_denoiseEditor->isVisible()) m_denoiseEditor->setChannel(globalChannel);
 }
 
 // =============================================================================
@@ -671,8 +704,18 @@ void ConsoleEditor::timerCallback()
         for (int i = 0; i < kNumStrips; ++i)
         {
             if (!m_strips[i]) continue;
-            const int globalCh = m_layerOffset + i;
-            m_strips[i]->updateMeters(m_processor.getChMeterDb(globalCh),
+            const int globalCh    = m_layerOffset + i;
+            const int partnerCh   = globalCh + 1;
+            const int numActive   = m_processor.getConsoleNumChannels();
+
+            float meterDb = m_processor.getChMeterDb(globalCh);
+
+            // Pour une tranche maître fusionnée (LINK actif), on prend le maximum
+            // des deux voies de la paire afin d'afficher le signal sur les deux canaux.
+            if (m_strips[i]->isMergedPair() && partnerCh < numActive)
+                meterDb = juce::jmax(meterDb, m_processor.getChMeterDb(partnerCh));
+
+            m_strips[i]->updateMeters(meterDb,
                                       m_processor.getChAutomixGainDb(globalCh));
         }
     }

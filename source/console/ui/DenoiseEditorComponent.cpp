@@ -21,15 +21,12 @@ DenoiseEditorComponent::DenoiseEditorComponent(juce::AudioProcessorValueTreeStat
     : m_apvts(apvts), m_processor(processor)
 {
     buildUI();
-    // Toggle ENABLE global (latence) : attaché une seule fois.
-    m_enableAttach = std::make_unique<ButtonAttach>(m_apvts, kDnEnable, m_enableBtn);
     setChannel(0);
 }
 
 DenoiseEditorComponent::~DenoiseEditorComponent()
 {
     releaseAttachments();
-    m_enableAttach.reset();
 }
 
 void DenoiseEditorComponent::styleKnob(juce::Slider& s)
@@ -43,14 +40,25 @@ void DenoiseEditorComponent::styleKnob(juce::Slider& s)
 
 void DenoiseEditorComponent::buildUI()
 {
-    m_enableBtn.setButtonText("ENGINE ON");
-    m_enableBtn.setComponentID("modeselector");   // toggle vert = moteur actif
-    m_enableBtn.setClickingTogglesState(true);
-    addAndMakeVisible(m_enableBtn);
-
     m_onBtn.setButtonText("ON");
     m_onBtn.setComponentID("automixon");
     m_onBtn.setClickingTogglesState(true);
+    // Activer ON par voie allume également le moteur global (dnEnable) si au moins
+    // une voie est active ; le désactiver l'éteint si plus aucune voie n'est ON.
+    m_onBtn.onClick = [this]()
+    {
+        // L'attachment a déjà mis à jour dnOn de la voie courante.
+        // On recalcule dnEnable = « au moins une voie a dnOn actif ».
+        bool any = m_onBtn.getToggleState();
+        for (int ch = 0; ch < mixme::dsp::ConsoleEngine::kMaxConsoleChannels && !any; ++ch)
+        {
+            if (ch == m_channelIndex) continue;
+            if (auto* p = m_apvts.getRawParameterValue(chParam(ch, kChDnOn)))
+                if (p->load() > 0.5f) any = true;
+        }
+        if (auto* pe = m_apvts.getParameter(kDnEnable))
+            pe->setValueNotifyingHost(any ? 1.0f : 0.0f);
+    };
     addAndMakeVisible(m_onBtn);
 
     for (int i = 0; i < kNumKnobs; ++i)
@@ -104,11 +112,10 @@ void DenoiseEditorComponent::resized()
     auto b = getLocalBounds().reduced(8);
     b.removeFromTop(26);   // titre (peint)
 
-    // En-tête : ON (voie) à gauche, ENGINE ON (global) à droite.
+    // En-tête : ON (voie) à gauche.
     // (Le LINK stéréo est sur la TRANCHE — page Mixme — car il pilote aussi gate/comp/EQ.)
     auto header = b.removeFromTop(28);
     m_onBtn.setBounds(header.removeFromLeft(70).reduced(0, 3));
-    m_enableBtn.setBounds(header.removeFromRight(110).reduced(0, 3));
     b.removeFromTop(8);
 
     // 3 knobs.
@@ -170,7 +177,7 @@ void DenoiseEditorComponent::paintInfoPanel(juce::Graphics& g, juce::Rectangle<i
         "(plus haut = plus agressif).   SMOOTHING = reduit le bruit musical.\n"
         "Pour une source STEREO : bouton LINK sur la TRANCHE (page Mixme) -> apparie la\n"
         "voie avec la suivante (denoise, GATE, COMP, EQ communs L/R, zero pompage).\n\n"
-        + juce::String(engineOn ? "Moteur GLOBAL : ON" : "Moteur GLOBAL : OFF (activez ENGINE ON)")
+        + juce::String(engineOn ? "Moteur GLOBAL : ON" : "Moteur GLOBAL : OFF (activez ON sur une voie)")
         + juce::String(chanOn ? "   |   Voie : ON" : "   |   Voie : OFF (activez ON)")
         + juce::String::formatted(
             "\nLatence declaree a l'hote quand le moteur est ON : %d ech. (~%.0f ms @48k).",

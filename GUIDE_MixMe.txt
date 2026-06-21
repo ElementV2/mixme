@@ -1,27 +1,22 @@
 ================================================================================
-                       MixMe — Guide d'utilisation
-                  Plugin VST3 d'auto-mixage de volume
+                    MixMe — Guide d'utilisation
+        Console d'automixage multi-canal (VST3) — jusqu'a 64 voies
 ================================================================================
 
 
 1. C'EST QUOI ?
 --------------------------------------------------------------------------------
-MixMe est un plugin audio (format VST3) qui REGLE TOUT SEUL le volume, en
-temps reel, pour que ca reste a un niveau constant et naturel — sans que tu
-aies a bouger les faders a la main.
+MixMe est une CONSOLE complete dans UN seul plugin (VST3). TOUTES tes voies
+passent dans la MEME instance, comme une vraie table de mixage broadcast.
 
-Il a DEUX modes, choisis avec le selecteur "Mode" en haut :
+Pour chaque voie tu as :
+  - l'AUTOMIX a gain partage (le micro de celui qui parle est mis en avant, les
+    autres baissent, sans jamais couper personne, le volume global reste stable) ;
+  - un EQUALISEUR pro 6 etages ;
+  - un GATE + un COMPRESSEUR ;
+  - un VOICE DE-NOISE (reduction de bruit automatique pour les micros).
 
-  - Mode RIDER   : pour UNE piste (typiquement une VOIX). Le plugin monte la
-                   voix quand elle est trop faible et la baisse quand elle est
-                   trop forte, en douceur, comme un ingenieur du son qui
-                   "ride" le fader. (Volume riding manuel sur la voix.)
-
-  - Mode AUTOMIX : pour PLUSIEURS micros (table ronde, debat, podcast...).
-                   Il ouvre automatiquement le micro de celui qui parle et
-                   baisse les autres, sans couper personne, pour eviter le
-                   brouhaha et l'effet "salle qui resonne". (Inspire des
-                   systemes de mixage automatique a gain partage.)
+Le tout sans aucun cablage entre instances : c'est une seule instance multi-canal.
 
 
 2. INSTALLATION
@@ -30,117 +25,273 @@ Il a DEUX modes, choisis avec le selecteur "Mode" en haut :
 
        C:\Program Files\Common Files\VST3\
 
-   (Donne bien tout le dossier, pas le fichier cache a l'interieur.)
+2) Ouvre ton logiciel audio (Reaper, vMix, Cubase, Live...) et fais un rescan.
 
-2) Ouvre ton logiciel audio (Reaper, Cubase, Live, Studio One, vMix...).
+3) Charge MixMe sur une piste/bus qui recoit PLUSIEURS canaux d'entree
+   (16 par defaut, negociable de 1 a 64). Chaque canal d'entree = une voie de la
+   console.
 
-3) Lance un rescan des plugins si besoin, puis ajoute "MixMe" sur ta piste.
+   DEUX MODES DE SORTIE (bouton "OUT" dans la barre du haut) :
+     - OUT: MIX (defaut)  -> le plugin SOMME lui-meme toutes les voies et sort un
+       MIX STEREO automixe sur les CANAUX 1/2 (les autres sorties sont muettes).
+       Tu routes 1/2 -> master, et c'est tout : ca marche dans N'IMPORTE QUEL hote.
+     - OUT: STEMS         -> sortie PAR-VOIE (N entrees -> N sorties), pour
+       recuperer les pistes separees ; c'est alors ton DAW qui somme.
 
-Note : pour Pro Tools (qui ne charge pas les VST3), il faut passer par un
-hote intermediaire gratuit comme Blue Cat PatchWork ou Plugin Buddy.
 
-
-3. MODE RIDER (une voix)  —  REGLAGE RAPIDE
+2bis. ROUTER PLUSIEURS MICROS (a lire ABSOLUMENT)
 --------------------------------------------------------------------------------
-But : garder la voix a un volume regulier.
+POINT CLE : MixMe traite les CANAUX DU BUS sur lequel il est insere -- PAS tes
+pistes separees. Chaque micro doit arriver sur un CANAL DISTINCT de ce bus.
 
-Etapes simples :
-  1. Mets MixMe sur ta piste de voix.
-  2. Laisse jouer un passage representatif.
-  3. Regle "Target" (niveau cible) la ou tu veux que la voix se stabilise.
-  4. Le "fader" a l'ecran bouge tout seul : c'est MixMe qui corrige le volume.
-     - Badge RIDE = c'est le plugin qui pilote.
-     - Badge READ = c'est une automation enregistree qui rejoue.
+En mode OUT: MIX (defaut), MixMe SOMME lui-meme toutes les voies automixees en un
+MIX STEREO et l'ecrit sur les CANAUX 1/2. Tu n'as donc qu'a router 1/2 vers ton
+master : ca marche dans N'IMPORTE QUEL hote, sans bidouille de downmix.
 
-Les reglages (de gauche a droite, en gros) :
+Consequence a connaitre :
+  - Si tu mets MixMe sur un bus STEREO, il ne voit que 2 canaux : seules CH1 et
+    CH2 s'allument, CH3+ restent grisees (aucune entree).
+  - Un micro MONO envoye vers un bus stereo est DUPLIQUE par ton DAW sur les 2
+    canaux (L et R) : il apparait alors sur CH1 ET CH2. Ce n'est PAS un LINK,
+    c'est la conversion mono->stereo de l'hote. Il te faut UN canal par micro.
 
-  TARGET (-42 a 0 dB, defaut -21)
-     Le niveau "vise". Plus c'est haut, plus la voix sera forte.
+>>> RECETTE REAPER (multi-micro, mode MIX) <<<
+  1) Cree une piste "MixMe Bus". Ouvre son routing (Ctrl+M -> bouton "Route" de
+     la tranche) et regle "Track channels" sur le nombre de micros (ex. 8 ou 16).
+  2) Insere MixMe sur cette piste.
+  3) Pour CHAQUE piste micro : ajoute un SEND vers "MixMe Bus" et envoie la source
+     (mono) vers UN canal de destination distinct : micro 1 -> canal 1, micro 2 ->
+     canal 2, etc. (Coupe le "Master/Parent send" de chaque piste micro pour
+     qu'elles n'aillent pas aussi en direct au master.)
+  4) Sur MixMe : chaque micro tombe sur sa tranche (CH1, CH2...). Mets-les en AUTO
+     et dans le MEME groupe (a/b/c) -> l'automix partage le gain.
+  5) Laisse le bouton "OUT: MIX" (defaut). MixMe ecrit le mix stereo sur 1/2.
+  6) ENTENDRE LE MIX : sur la piste "MixMe Bus", garde le "Master/Parent send" par
+     defaut "1-2 -> 1-2". REAPER envoie nativement les canaux 1/2 au master -> tu
+     entends le mix. (Verifie que le MASTER de REAPER est bien sur 2 canaux.)
 
-  SENSITIVITY (-12 a +12 dB, defaut 0)
-     Fait la difference entre la VOIX et le BRUIT/souffle/respiration.
-     - Monte-la si MixMe remonte le bruit entre les phrases.
-     - Baisse-la s'il rate des debuts de mots trop doux.
+  Pourquoi pas "All -> 1-2" ? Le parent/master send de REAPER n'envoie nativement
+  que 1/2 (il ne fait PAS de downmix multicanal). En mode MIX, comme le mix est
+  deja sur 1/2, le send par defaut "1-2 -> 1-2" suffit : pas de routing exotique.
 
-  ATTACK (1 a 300 ms, defaut ~30)
-     Vitesse a laquelle le volume MONTE. Plus court = plus reactif.
+  POUR DES PISTES SEPAREES (STEMS) : bascule sur "OUT: STEMS". MixMe sort alors
+  chaque voie sur son propre canal (N -> N) et c'est ton DAW qui somme (il te faut
+  un repli/downmix multicanal, ex. un plugin de downmix sur le master).
 
-  RELEASE (50 a 2000 ms, defaut ~250)
-     Vitesse a laquelle le volume REDESCEND. Plus long = plus doux/naturel.
+Le fader / mute MASTER de MixMe agit sur la somme (il baisse toutes les voies).
+vMix : meme principe (entrees multiples vers une instance, OUT: MIX pour la sortie).
 
-  RANGE MIN / RANGE MAX (-12..0 / 0..+12 dB)
-     Limites de correction : jusqu'ou MixMe peut BAISSER (min) ou MONTER (max).
-     Empeche les corrections trop brutales.
-
-  IDLE (-12 a +12 dB, defaut 0)
-     Ou se "repose" le volume quand il n'y a PAS de voix (silence).
-     Evite que le fader remonte le bruit de fond.
-
-  MUSIC (0 a 100 %, defaut 0)
-     Fait suivre la voix au niveau de la MUSIQUE (via l'entree sidechain) :
-     quand la musique monte (refrain), la voix est relevee pour rester audible.
-     Necessite de router un bus "musique" dans le sidechain de MixMe.
-     Laisse a 0 si tu n'utilises pas de musique.
+>>> STUDIO ONE : NON ADAPTE (multi-canal) <<<
+Studio One n'a pas de bus multi-canal arbitraire (ses bus sont mono/stereo). Tu ne
+peux donc PAS y router N micros distincts dans une seule instance de MixMe de
+maniere propre. Pour du multi-micro, utilise REAPER ou vMix.
 
 
-4. MODE AUTOMIX (plusieurs micros)
+3. L'INTERFACE EN UN COUP D'OEIL
 --------------------------------------------------------------------------------
-But : melanger automatiquement plusieurs micros ouverts.
+La barre du haut contient (de gauche a droite) : PRESET, CLR SOLO, le bouton de
+SORTIE "OUT: MIX" / "OUT: STEMS", les onglets de vue, et le logo MIXME a droite.
 
-PRINCIPE IMPORTANT :
-  -> Tu mets UNE instance de MixMe sur CHAQUE micro.
-  -> Tu donnes le MEME "Group" (numero de groupe) a tous les micros qui
-     doivent etre mixes ensemble.
-  Les instances se "parlent" entre elles automatiquement (pas besoin de
-  cablage special). Celui qui parle est mis en avant, les autres baissent,
-  et le volume global reste stable. Personne n'est jamais coupe.
+  OUT: MIX / OUT: STEMS  Clic pour basculer le mode de sortie (voir 2 et 2bis) :
+                         MIX = le mix stereo automixe sort sur les canaux 1/2
+                         (defaut, le plus simple) ; STEMS = sortie par-voie.
 
-Les reglages :
+En haut, une barre d'onglets permet de basculer entre 4 VUES :
 
-  GROUP (1 a 8, defaut 1)
-     Le groupe d'automix. Tous les micros d'une meme conversation = meme Group.
-     (Tu peux gerer jusqu'a 8 groupes independants, ex. 2 plateaux differents.)
+   [ Mixme ]   [ EQ ]   [ Gate/Comp ]   [ Denoise ]
 
-  WEIGHT (-15 a +15 dB, defaut 0)
-     "Poids" du micro dans le melange. Sert a compenser un preampli plus fort
-     ou plus faible, ou a privilegier une voix. Ne change pas le niveau du mix,
-     juste l'equilibre entre micros.
+  - Mixme     : la table de mixage (16 tranches : faders, mute, solo, groupes...).
+  - EQ        : l'egaliseur de la VOIE SELECTIONNEE.
+  - Gate/Comp : le gate + compresseur de la VOIE SELECTIONNEE.
+  - Denoise   : le voice de-noise de la VOIE SELECTIONNEE.
 
-  NOM LIMIT (defaut 1 = auto)
-     "Number of Open Mics" : combien de micros peuvent etre a pleine ouverture
-     avant que MixMe ne reduise un peu le gain global. Ca garde de la marge
-     avant le larsen (effet Larsen / accrochage). Laisse sur 1 si tu ne sais
-     pas : le systeme s'adapte tout seul au nombre de micros qui parlent.
+IMPORTANT : les vues EQ / Gate-Comp / Denoise agissent sur la VOIE SELECTIONNEE.
+Pour choisir la voie, va dans la vue "Mixme" et CLIQUE sur l'EN-TETE d'une
+tranche (elle se met en surbrillance).
+
+A droite : panneau MUTE OVERRIDE (groupes a/b/c) + LAYERS (banques de 16 voies :
+CH 1-16, 17-32, 33-48, 49-64). Le master (fader + mute + vu-metre) est a cote.
 
 
-5. REGLAGES COMMUNS
+4. VUE "Mixme" — LA TABLE DE MIXAGE
 --------------------------------------------------------------------------------
-  ATTACK / RELEASE : valables dans les deux modes (vitesse de reaction).
+Chaque tranche correspond a une voie. De haut en bas : en-tete "CH N", la pastille
+de GROUPE + OVR, les boutons AUTO / LINK, le knob PAN, le slider TRIM (horizontal,
+juste au-dessus du MUTE), MUTE, les lectures de niveau, le grand FADER, la lecture
+AUTOMIX, puis SOLO.
 
-  BYPASS : desactive le traitement, le son passe tel quel (latence nulle).
+  TRIM        Gain d'entree (avant tout traitement). Petit slider HORIZONTAL place
+              juste au-dessus du bouton MUTE, avec sa valeur en dB a cote.
+  MODE        Auto / Man / Mute.
+                - Auto = la voie participe a l'automix (gain partage).
+                - Man  = niveau manuel (pas d'automix), reste dans le melange.
+                - Mute = coupee.
+  GROUP       None / A / B / C : groupe d'automix. Toutes les voies d'une meme
+              conversation = MEME groupe. (Les voies "None" ne sont pas automixees.)
+  WEIGHT      "Poids" de la voie dans le partage (compense un preampli plus fort,
+              ou privilegie une voix). Ne change pas le niveau du mix, juste
+              l'equilibre entre micros du groupe.
+  OVERRIDE    "Presentateur prioritaire" : quand il parle, il prend le dessus.
+  AUTO        bascule Auto/Man (voir MODE).
+  LINK        STEREO : appaire la voie avec la SUIVANTE (ex. CH1 + CH2). Les deux
+              tranches FUSIONNENT en une seule, plus large, nommee "CH 1/2". Tout
+              est alors commun L/R : fader, mute, solo, EQ, gate, comp, denoise.
+              La paire est panoramisee en dur Gauche/Droite -> image stereo nette,
+              zero pompage. A activer sur la voie de GAUCHE de la paire. Re-cliquer
+              LINK pour separer les deux voies.
+  FADER       Niveau de la voie (ta consigne). PAN : panoramique (masque quand la
+              voie est LINK).
+  MUTE / SOLO : classiques.
+  Au-dessus du fader, DEUX chiffres : la VALEUR du fader (consigne) et, en dessous,
+  le NIVEAU DE SORTIE temps reel de la piste en dB (pre-master, donc stable quand tu
+  bouges le master). Plus le vu-metre graphique a cote.
 
-  Les VU-METRES "IN" et "OUT" montrent le niveau d'entree et de sortie.
+  REPERE FANTOME D'AUTOMIX : en mode AUTO, le fader ne bouge PAS tout seul. A la
+  place, une ligne AMBREE (avec un petit chevron) apparait sur le fader et indique
+  le niveau REEL = ta consigne + le gain d'automix. Quand l'automix baisse la voie,
+  le repere descend sous la poignee (la zone entre les deux se remplit). Sous le
+  fader, la lecture "AUTOMIX -X.X dB" chiffre cette correction (elle affiche "MAN"
+  si la voie est en Man/Mute). Ainsi tu vois d'un coup d'oeil de combien chaque
+  micro est attenue par le partage de gain.
+
+MASTER (a droite) : fader + MUTE qui baissent/coupent reellement la sortie globale.
+Sous la valeur du fader, le NIVEAU DE SORTIE master temps reel en dB (post-master).
+Note : le master baisse le son que tu entends, mais n'affecte PAS l'affichage des
+niveaux par piste (qui restent pre-master) -> tu vois a la fois le niveau de chaque
+piste ET le niveau master.
+
+Panneau MUTE OVERRIDE (a/b/c, a droite) :
+  M (rouge)   coupe tout le groupe.
+  O (orange)  "solo de groupe" : seuls les groupes en override passent.
+
+CLR SOLO (en haut) annule tous les solos d'un coup.
 
 
-6. CONSEILS / DEPANNAGE
+5. VUE "EQ" — EGALISEUR 6 ETAGES (voie selectionnee)
 --------------------------------------------------------------------------------
-- "Le bruit remonte entre les phrases" -> monte SENSITIVITY, et/ou baisse IDLE.
-- "Les corrections s'entendent / ca pompe" -> allonge RELEASE (plus doux).
-- "C'est trop mou, ca ne suit pas la voix" -> raccourcis ATTACK.
-- "Ca corrige trop fort" -> reduis RANGE MIN / RANGE MAX.
-- Mode Automix : verifie que TOUS les micros ont le MEME Group, et UNE instance
-  de MixMe par micro (pas une seule instance pour plusieurs micros).
-- MixMe n'ajoute AUCUNE latence par defaut : tu peux l'utiliser en direct/live.
+Active l'EQ avec le bouton EQ ON, puis sculpte la courbe :
+
+  HPF   coupe-bas       (Off / 12 / 24 dB/oct)
+  LF    grave           cloche OU low-shelf
+  LMF   bas-medium      cloche
+  HMF   haut-medium     cloche
+  HF    aigu            cloche OU high-shelf
+  LPF   coupe-haut      (Off / 12 / 24 dB/oct)
+
+Tu peux glisser les 6 noeuds (boules de couleur) directement sur la courbe :
+  - glisser horizontal/vertical = frequence / gain,
+  - molette sur un noeud = largeur (Q) des bandes medium,
+  - double-clic sur le noeud HPF/LPF = change la pente (12/24).
+Un ANALYSEUR DE SPECTRE temps reel s'affiche derriere la courbe.
 
 
-7. BON A SAVOIR
+6. VUE "Gate/Comp" — DYNAMIQUE (voie selectionnee)
 --------------------------------------------------------------------------------
-- Le parametre du fader (Rider Gain) est AUTOMATISABLE : en mode Write de ton
-  DAW, tu peux enregistrer les mouvements que MixMe fait, puis les rejouer
-  (mode Read) ou les retoucher a la main.
-- Entree mono ou stereo acceptee. En stereo, la meme correction est appliquee
-  aux deux canaux (l'image stereo est preservee).
-- Format : VST3 64-bit Windows.
+Deux sections, chacune avec son bouton ON.
+
+GATE (porte de bruit / expandeur) — coupe ce qui est trop faible :
+  THRESHOLD   seuil : en dessous, la voie est attenuee.
+  RANGE       attenuation max quand c'est ferme (ex. 60 dB = quasi silence).
+  RATIO       "durete" de la porte (grand = franc, proche de 1 = doux).
+  ATTACK      vitesse d'OUVERTURE (rapide = ne rate pas les debuts de mots).
+  HOLD        maintien ouvert un court instant apres la fin d'un son (anti-coupe).
+  RELEASE     vitesse de FERMETURE.
+  -> Sert a faire taire un micro entre les phrases (respiration, bruit de fond).
+
+COMPRESSEUR — egalise la dynamique, tient le niveau :
+  THRESHOLD   seuil au-dessus duquel ca compresse.
+  RATIO       taux (4:1 = assez ferme ; gros ratio ~ limiteur).
+  ATTACK / RELEASE   vitesses de reaction.
+  KNEE        genou doux (transition progressive autour du seuil).
+  MAKEUP      gain de rattrapage en sortie (recompense le volume perdu).
+  Une COURBE de transfert montre l'effet, et un vu-metre "GR" la reduction de gain.
+
+
+7. VUE "Denoise" — VOICE DE-NOISE (voie selectionnee)
+--------------------------------------------------------------------------------
+Reduction de bruit pensee pour les MICROS / VOIX, inspiree d'un "voice de-noise"
+de studio. Le bruit (souffle, ronflette, bruit de salle, parasites stationnaires)
+est estime AUTOMATIQUEMENT et en continu : il n'y a PAS de bouton "Learn", tu
+branches et ca nettoie.
+
+  ON          Active le denoise pour la VOIE selectionnee. C'est le SEUL bouton
+              d'activation : il n'y a plus d'interrupteur "ENGINE" separe. Activer
+              ON sur AU MOINS UNE voie allume automatiquement le moteur denoise
+              global.
+              -> ATTENTION LATENCE : des qu'au moins une voie a son ON actif, le
+                 plugin ajoute une petite LATENCE (~21 ms), declaree a ton logiciel
+                 (qui la compense). Si AUCUNE voie n'a le denoise actif, la latence
+                 est NULLE. Pour rester a 0 latence (ex. mixage 100 % direct sans
+                 compensation), laisse le denoise OFF sur toutes les voies.
+  THRESHOLD   sensibilite : plus haut = plus agressif (enleve plus de bruit).
+  REDUCTION   attenuation maximale appliquee au bruit (en dB).
+  SMOOTHING   adoucit le rendu et evite le "bruit musical" (petits scintillements).
+              Monte-le si tu entends des artefacts ; baisse-le pour plus de mordant.
+
+  Pour une source STEREO : le LINK est sur la TRANCHE (vue Mixme), PAS ici (voir la
+  NOTE ci-dessus et la section LINK du chapitre 4). Active LINK sur le canal GAUCHE
+  de la paire -> denoise + gate + comp + EQ calcules en commun L/R (un seul gain),
+  image stereo preservee, pas de pompage. Pour des micros mono, laisse LINK off.
+
+Un vu-metre "DENOISE GR" montre la reduction de bruit en temps reel.
+
+Reglage rapide : selectionne la voie -> ON -> monte REDUCTION jusqu'a ce que le
+souffle disparaisse, puis ajuste THRESHOLD/SMOOTHING si la voix s'abime. (Activer ON
+allume tout seul le moteur global.)
+
+NOTE : le LINK stereo n'est PAS sur cette page. Il est sur la TRANCHE (vue Mixme,
+bouton LINK), car il pilote AUSSI le gate/comp/EQ, pas seulement le denoise.
+
+STEREO (musique ou source stereo sur 2 canaux) :
+  Mets la source sur 2 canaux consecutifs (ex. 1 = L, 2 = R). Sur le canal GAUCHE,
+  active LINK (sur la TRANCHE, vue Mixme) : la paire est alors denoisee ENSEMBLE,
+  image stereo intacte. (Sans LINK, chaque canal serait denoise separement ->
+  l'image bouge et tu entends un pompage L/R : c'est exactement ce que LINK corrige.)
+
+
+8. CHAINE DE TRAITEMENT (ordre, par voie)
+--------------------------------------------------------------------------------
+   TRIM -> EQ -> VOICE DE-NOISE -> GATE -> COMPRESSEUR -> AUTOMIX -> FADER/PAN -> MASTER
+
+Autrement dit : on nettoie et on egalise d'abord, on resserre la dynamique,
+PUIS l'automix partage le gain entre les voies ouvertes.
+
+
+9. CONSEILS / DEPANNAGE
+--------------------------------------------------------------------------------
+- "Une voie n'est pas automixee" -> verifie MODE=Auto et un GROUP A/B/C (pas None).
+- "Le bruit de fond remonte" -> active le GATE (vue Gate/Comp) et/ou le DENOISE.
+- "La voix pompe / ca s'entend" -> allonge le RELEASE du compresseur, ou baisse
+  le RATIO ; cote denoise, monte SMOOTHING.
+- "J'entends un petit decalage / echo de phase avec les autres pistes" -> c'est la
+  latence du DENOISE : laisse ton DAW compenser, ou coupe le denoise (ON sur OFF)
+  sur toutes les voies si tu travailles en direct sans compensation de latence.
+- "Pompage / image stereo qui bouge en denoisant une source stereo" -> active
+  LINK sur le canal GAUCHE de la paire (sur la TRANCHE, vue Mixme : stereo lie,
+  masque commun L/R, gain identique gauche/droite).
+- "Je n'entends pas le mix / une seule paire sort" -> verifie le bouton de sortie :
+  "OUT: MIX" sort le mix stereo sur 1/2 (route 1/2 -> master) ; "OUT: STEMS" sort
+  les pistes separees (c'est ton DAW qui doit les sommer).
+- "Le denoise etouffe / fait disparaitre un son tres soutenu (nappe, bourdon, note
+  tenue tres longtemps)" -> normal : le voice de-noise vise la VOIX (qui a des
+  pauses). Sur du contenu tres soutenu, baisse REDUCTION, ou laisse le denoise OFF
+  sur ce canal (active-le seulement sur les micros). La musique qui EVOLUE (notes
+  qui changent) est bien preservee.
+- "Je ne vois pas l'EQ/Gate/Denoise de la bonne voie" -> reviens en vue Mixme et
+  clique sur l'en-tete de la tranche voulue pour la selectionner.
+- vMix / direct : garde le DENOISE OFF (bouton ON desactive sur toutes les voies)
+  pour rester a 0 latence.
+
+
+10. BON A SAVOIR
+--------------------------------------------------------------------------------
+- Tous les reglages sont des parametres automatisables par ton DAW.
+- 0 latence par defaut ; seule l'activation du voice de-noise (bouton ON sur au
+  moins une voie) en ajoute, et elle est declaree a l'hote.
+- Sortie : OUT: MIX (defaut) = mix stereo automixe sur les canaux 1/2, route 1/2 ->
+  master dans n'importe quel hote ; OUT: STEMS = sortie par-voie (l'hote somme).
+- Format : VST3 64-bit Windows. (Une version Standalone existe seulement pour
+  previsualiser l'interface pendant le developpement.)
 
 ================================================================================
 Bon mixage !  —  MixMe

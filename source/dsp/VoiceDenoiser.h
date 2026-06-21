@@ -10,7 +10,7 @@
 // module Voice De-noise d'iZotope RX). Headless (C++ pur), RT-safe.
 //
 // ── Pourquoi « voice » et pas « spectral » (choix produit) ───────────────────
-//   MixMeConsole traite des MICROS / VOIX. Le Voice De-noise estime le bruit
+//   MixMe traite des MICROS / VOIX. Le Voice De-noise estime le bruit
 //   AUTOMATIQUEMENT et en CONTINU (pas de bouton « Learn » / profil manuel comme
 //   les denoisers de post-prod) et est réglé pour préserver la parole.
 //   C'est le bon outil sur des micros live : on branche, ça nettoie tout seul.

@@ -43,18 +43,20 @@ void ChannelStripComponent::buildUI()
     m_numLabel.setColour(juce::Label::textColourId, juce::Colour(0xFFAAB79A));
     addAndMakeVisible(m_numLabel);
 
-    // ── TRIM slider compact vertical ─────────────────────────────────────────
-    m_trimSlider.setSliderStyle(juce::Slider::LinearVertical);
+    // ── TRIM slider compact horizontal (juste au-dessus du MUTE) ────────────
+    m_trimSlider.setSliderStyle(juce::Slider::LinearHorizontal);
     m_trimSlider.setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
     m_trimSlider.setRange(-24.0, 12.0, 0.1);
     m_trimSlider.setValue(0.0);
     m_trimSlider.addListener(this);
     addAndMakeVisible(m_trimSlider);
 
-    m_trimValueLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 9.0f, juce::Font::plain));
-    m_trimValueLabel.setColour(juce::Label::textColourId, juce::Colour(0xFF2C3A22));
+    // Label valeur TRIM (avec signe, ex. « +2.0 »)
+    m_trimValueLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 9.5f, juce::Font::plain));
+    m_trimValueLabel.setColour(juce::Label::textColourId, juce::Colour(ConsoleLookAndFeel::kColorInk));
     m_trimValueLabel.setJustificationType(juce::Justification::centred);
     m_trimValueLabel.setComponentID("mono");
+    m_trimValueLabel.setText("+0.0", juce::dontSendNotification);
     addAndMakeVisible(m_trimValueLabel);
 
     // ── Pastille groupe ───────────────────────────────────────────────────────
@@ -125,6 +127,19 @@ void ChannelStripComponent::buildUI()
     m_faderSlider.setValue(0.0);
     m_faderSlider.addListener(this);
     addAndMakeVisible(m_faderSlider);
+
+    // ── Overlay repère fantôme automix ────────────────────────────────────────
+    // Couvre toute la tranche en transparent ; peint par-dessus le fader.
+    addAndMakeVisible(m_ghostOverlay);
+    m_ghostOverlay.toFront(false); // doit rester devant le fader mais derrière rien
+
+    // ── Label AUTOMIX (gain d'automix de la voie) ─────────────────────────────
+    m_automixLabel.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 8.5f, juce::Font::bold));
+    m_automixLabel.setColour(juce::Label::textColourId, juce::Colour(ConsoleLookAndFeel::kColorAmber));
+    m_automixLabel.setJustificationType(juce::Justification::centred);
+    m_automixLabel.setComponentID("mono");
+    m_automixLabel.setText("0.0 dB", juce::dontSendNotification);
+    addAndMakeVisible(m_automixLabel);
 
     // ── SOLO ─────────────────────────────────────────────────────────────────
     m_soloButton.setButtonText("SOLO");
@@ -270,12 +285,38 @@ void ChannelStripComponent::updateMeters(float meterDb, float automixGainDb)
                          juce::dontSendNotification);
 
     // Sync de l'état AUTO depuis le param (change peut venir de l'hôte/automation)
+    const bool autoMode = m_pMode ? (m_pMode->load() < 0.5f) : true;
     if (m_pMode)
-        m_autoButton.setToggleState(m_pMode->load() < 0.5f, juce::dontSendNotification);
+        m_autoButton.setToggleState(autoMode, juce::dontSendNotification);
 
     // Sync mute texte
     const bool muted = m_muteButton.getToggleState();
     m_muteButton.setButtonText(muted ? "MUTED" : "MUTE");
+
+    // ── Repère fantôme : update de l'overlay ─────────────────────────────────
+    m_ghostOverlay.update(m_faderSlider, automixGainDb, autoMode);
+
+    // ── Label AUTOMIX : valeur automixGainDb avec signe ──────────────────────
+    // Visible seulement en mode Auto ; grisé en Man/Mute.
+    if (autoMode)
+    {
+        juce::String automixText;
+        if (automixGainDb <= -60.0f)
+            automixText = "-oo";
+        else
+            automixText = (automixGainDb >= 0.0f ? "+" : "")
+                          + juce::String(automixGainDb, 1) + " dB";
+
+        m_automixLabel.setText(automixText, juce::dontSendNotification);
+        m_automixLabel.setColour(juce::Label::textColourId,
+                                 juce::Colour(ConsoleLookAndFeel::kColorAmber));
+    }
+    else
+    {
+        m_automixLabel.setText("MAN", juce::dontSendNotification);
+        m_automixLabel.setColour(juce::Label::textColourId,
+                                 juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
+    }
 
     updateGroupBadge();
     updateFaderLabel();
@@ -315,7 +356,12 @@ void ChannelStripComponent::mouseDown(const juce::MouseEvent& e)
 void ChannelStripComponent::sliderValueChanged(juce::Slider* slider)
 {
     if (slider == &m_faderSlider)
+    {
         updateFaderLabel();
+        // L'utilisateur a bougé le fader : recalculer la position du repère fantôme.
+        const bool autoMode = m_pMode ? (m_pMode->load() < 0.5f) : true;
+        m_ghostOverlay.update(m_faderSlider, m_automixGainDb, autoMode);
+    }
     else if (slider == &m_trimSlider)
     {
         const double v = m_trimSlider.getValue();
@@ -365,6 +411,8 @@ void ChannelStripComponent::buttonClicked(juce::Button* button)
 }
 
 // ── computeLayout — géométrie interne centralisée (partagée par resized/paint) ─
+// Ordre vertical : en-tête → GRP/OVR → AUTO/LINK → PAN → TRIM (horiz) → MUTE
+//                          → valeur fader → niveau → fader → label AUTOMIX → SOLO
 ChannelStripComponent::Layout ChannelStripComponent::computeLayout() const
 {
     Layout l{};
@@ -379,26 +427,14 @@ ChannelStripComponent::Layout ChannelStripComponent::computeLayout() const
     l.numLabelW  = juce::jmin(20, l.w / 4);
     l.numLabelX  = l.w - l.numLabelW;
 
-    // Bloc TRIM
-    l.miniBlockY = l.headerH + l.margin;
-    l.miniBlockH = 58;
-    // Vu-mètre automix : largeur fixe 9 px sauf tranche très étroite
-    l.meterW     = juce::jmax(4, juce::jmin(9, l.w / 10));
-    l.meterX     = l.w - l.margin - l.meterW;
-    // Slider TRIM : largeur fixe 14 px sauf tranche très étroite
-    l.trimW      = juce::jmax(6, juce::jmin(14, (l.w - l.margin * 2 - l.meterW - 6)));
-    l.trimX      = l.meterX - 3 - l.trimW;
-    l.gaugeY     = l.miniBlockY + 16;
-    l.gaugeH     = l.miniBlockH - 20;
-
-    // Ligne groupe
-    l.grpRowY = l.miniBlockY + l.miniBlockH + l.margin;
+    // Ligne groupe (remonte directement après l'en-tête)
+    l.grpRowY = l.headerH + l.margin;
     l.grpRowH = 18;
     // OVR bouton : largeur max 32, adaptée
     l.ovrBtnW = juce::jmin(32, juce::jmax(16, (l.w - l.margin * 2 - 22)));
     l.ovrBtnX = l.w - l.margin - l.ovrBtnW;
 
-    // AUTO
+    // AUTO + LINK
     l.autoY = l.grpRowY + l.grpRowH + l.margin;
     l.autoH = 20;
 
@@ -407,21 +443,42 @@ ChannelStripComponent::Layout ChannelStripComponent::computeLayout() const
     l.panH      = 28;
     l.knobSize  = juce::jmin(26, l.w - l.margin * 2);
 
+    // Bloc TRIM horizontal : juste au-dessus du MUTE.
+    // miniBlockY/miniBlockH réutilisés pour la zone du trim (label+slider+valeur).
+    // Layout interne : ligne 1 = "TRIM" (8px) + valeur (à droite) ; ligne 2 = slider.
+    l.miniBlockH = 28;   // hauteur totale du bloc TRIM compact
+    l.miniBlockY = l.panY + l.panH + l.margin;
+
+    // gaugeY = Y du slider horizontal, gaugeH = hauteur du slider (10px)
+    l.gaugeY  = l.miniBlockY + 10;   // sous la ligne "TRIM | +0.0"
+    l.gaugeH  = 14;                  // hauteur raisonnable pour LinearHorizontal
+
+    // trimX/trimW ne servent plus à centrer verticalement (slider maintenant horizontal)
+    // On les garde dans la struct pour ne pas casser les déclarations.
+    // trimX = margin gauche du slider, trimW = largeur totale disponible.
+    l.trimX = l.margin;
+    l.trimW = l.w - l.margin * 2;
+
     // MUTE
-    l.muteY = l.panY + l.panH + l.margin;
+    l.muteY = l.miniBlockY + l.miniBlockH + l.margin;
     l.muteH = 20;
 
     // Valeur fader (consigne) + niveau de sortie live (dB)
-    l.valY = l.muteY + l.muteH + 2;
-    l.valH = 16;
+    l.valY   = l.muteY + l.muteH + 2;
+    l.valH   = 16;
     l.levelY = l.valY + l.valH;
     l.levelH = 12;
 
     // Grand fader + vu-mètre
-    l.faderY    = l.levelY + l.levelH + 2;
-    l.soloH     = 20;
-    l.soloY     = l.h - l.soloH - 2;
-    l.faderH    = juce::jmax(0, l.soloY - l.faderY - l.margin);
+    l.soloH  = 20;
+    l.soloY  = l.h - l.soloH - 2;
+
+    // Label AUTOMIX : juste au-dessus du SOLO, hauteur 13 px
+    l.automixLabelH = 13;
+    l.automixLabelY = l.soloY - l.automixLabelH - 2;
+
+    l.faderY = l.levelY + l.levelH + 2;
+    l.faderH = juce::jmax(0, l.automixLabelY - l.faderY - l.margin);
 
     // Vu-mètre grand : largeur adaptée
     l.bigMeterW = juce::jmax(4, juce::jmin(11, l.w / 8));
@@ -457,13 +514,6 @@ void ChannelStripComponent::paint(juce::Graphics& g)
         g.drawRoundedRectangle(b.toFloat().reduced(0.5f), 5.0f, 1.0f);
     }
 
-    // ── Mini vu-mètre automix (à droite du trim slider) ──────────────────────
-    if (l.gaugeH > 4 && l.meterW > 2)
-    {
-        const juce::Rectangle<int> meterBounds(l.meterX, l.gaugeY, l.meterW, l.gaugeH);
-        ConsoleLookAndFeel::drawVerticalMeter(g, meterBounds, m_automixGainDb);
-    }
-
     // ── Grand vu-mètre niveau entrée (à droite du fader) ─────────────────────
     if (l.faderH > 10 && l.bigMeterW > 2)
     {
@@ -477,22 +527,44 @@ void ChannelStripComponent::paint(juce::Graphics& g)
     g.setColour(ConsoleLookAndFeel::groupColour(grpChoice));
     g.fillRoundedRectangle(badgeBounds, 3.0f);
 
-    // Scale TRIM (annotations — uniquement si la tranche est assez large)
-    if (l.trimX > l.margin + 6)
+    // ── Bloc TRIM horizontal : label "TRIM" à gauche sur la ligne du haut ──────
+    // Layout : "TRIM" (gauche) | valeur dB via m_trimValueLabel (droite) sur ligne 1
+    //          slider horizontal pleine largeur sur ligne 2
     {
         g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-        g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 6.5f, juce::Font::plain));
-        const int annotW = l.trimX - l.margin - 2;
-        if (annotW > 4)
+        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 7.5f, juce::Font::bold));
+        // Label "TRIM" aligné à gauche sur la première ligne du mini-bloc
+        g.drawText("TRIM", l.margin, l.miniBlockY, 28, 10,
+                   juce::Justification::centredLeft, false);
+
+        // Mini-repères aux extrémités du slider (sous le slider, côtés gauche/droit)
+        g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
+        g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 6.0f, juce::Font::plain));
+        const int sliderBottom = l.gaugeY + l.gaugeH + 1;
+        if (sliderBottom + 7 <= l.miniBlockY + l.miniBlockH)
         {
-            g.drawText("+12", l.margin, l.gaugeY,     annotW, 8, juce::Justification::centredRight, false);
-            g.drawText("0",   l.margin, l.gaugeY + l.gaugeH / 2 - 4, annotW, 8, juce::Justification::centredRight, false);
-            g.drawText("-24", l.margin, l.gaugeY + l.gaugeH - 8, annotW, 8, juce::Justification::centredRight, false);
+            // Repère gauche = minimum (-24), repère droit = maximum (+12)
+            g.drawText("-24", l.margin, sliderBottom, 20, 7,
+                       juce::Justification::centredLeft, false);
+            g.drawText("+12", l.w - l.margin - 20, sliderBottom, 20, 7,
+                       juce::Justification::centredRight, false);
         }
+    }
+
+    // ── Label « AUTO » sous le label automixGainDb ────────────────────────────
+    // On dessine un petit en-tête "AUTO" au-dessus du label m_automixLabel
+    if (l.automixLabelH > 0)
+    {
+        g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
+        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 6.5f, juce::Font::plain));
+        g.drawText("AUTOMIX", l.margin, l.automixLabelY - 8,
+                   l.w - l.margin * 2, 8,
+                   juce::Justification::centred, false);
     }
 }
 
 // ── resized — disposition des composants ─────────────────────────────────────
+// Ordre : en-tête → GRP/OVR → AUTO/LINK → PAN → TRIM (horiz) → MUTE → fader → SOLO
 void ChannelStripComponent::resized()
 {
     const auto l = computeLayout();
@@ -500,13 +572,6 @@ void ChannelStripComponent::resized()
     // En-tête : nom CH et numéro à droite
     m_nameLabel.setBounds(l.margin, 2, l.numLabelX - l.margin - 2, 13);
     m_numLabel.setBounds(l.numLabelX, 2, l.numLabelW, 13);
-
-    // Valeur TRIM
-    m_trimValueLabel.setBounds(l.margin, l.miniBlockY, l.w - l.margin * 2, 12);
-
-    // Slider TRIM vertical compact
-    m_trimSlider.setBounds(l.trimX, l.gaugeY, l.trimW, l.gaugeH);
-    // (mini vu-mètre automix dessiné dans paint())
 
     // Ligne groupe : pastille (dessinée dans paint), bouton OVR
     m_groupBadge.setBounds(l.margin, l.grpRowY, 18, l.grpRowH);
@@ -517,7 +582,7 @@ void ChannelStripComponent::resized()
         const int rowW = l.w - l.margin * 2;
         const int gap  = 3;
         const int autoW = (rowW - gap) * 55 / 100;   // AUTO ~55 %
-        const int linkW = rowW - gap - autoW;        // LINK le reste
+        const int linkW = rowW - gap - autoW;         // LINK le reste
         m_autoButton.setBounds(l.margin, l.autoY, autoW, l.autoH);
         m_linkButton.setBounds(l.margin + autoW + gap, l.autoY, linkW, l.autoH);
     }
@@ -527,6 +592,20 @@ void ChannelStripComponent::resized()
     const int panLabelX = l.margin + l.knobSize + 2;
     const int panLabelW = juce::jmax(1, l.w - panLabelX - l.margin);
     m_panLabel.setBounds(panLabelX, l.panY + 5, panLabelW, 18);
+
+    // Bloc TRIM horizontal : slider pleine largeur, valeur dB intégrée dans la ligne du haut.
+    // Ligne du haut (l.miniBlockY) : "TRIM" à gauche, valeur dB à droite (pas de label séparé).
+    // m_trimValueLabel est positionné à droite sur la ligne du haut.
+    {
+        const int rowW     = l.w - l.margin * 2;
+        const int labelW   = 28;   // largeur du label "TRIM"
+        const int valueW   = rowW - labelW - 2;
+        // trimValueLabel à droite sur la ligne du haut (hauteur 10 px)
+        m_trimValueLabel.setBounds(l.margin + labelW + 2, l.miniBlockY,
+                                   valueW, 10);
+        // Slider horizontal : occupe toute la largeur sur la 2e ligne
+        m_trimSlider.setBounds(l.trimX, l.gaugeY, l.trimW, l.gaugeH);
+    }
 
     // MUTE
     m_muteButton.setBounds(l.margin, l.muteY, l.w - l.margin * 2, l.muteH);
@@ -538,6 +617,12 @@ void ChannelStripComponent::resized()
     // Grand fader (le vu-mètre est dessiné dans paint())
     if (l.faderH > 10)
         m_faderSlider.setBounds(l.margin, l.faderY, l.faderW, l.faderH);
+
+    // Overlay repère fantôme : couvre toute la tranche (transparent, non-interactif)
+    m_ghostOverlay.setBounds(getLocalBounds());
+
+    // Label AUTOMIX (gain automix de la voie, avec signe) — au-dessus du SOLO
+    m_automixLabel.setBounds(l.margin, l.automixLabelY, l.w - l.margin * 2, l.automixLabelH);
 
     // SOLO
     m_soloButton.setBounds(l.margin, l.soloY, l.w - l.margin * 2, l.soloH);

@@ -10,16 +10,18 @@
 #include <vector>
 
 // =============================================================================
-// ConsoleProcessor — AudioProcessor JUCE de MixMeConsole (PHASE 2).
+// ConsoleProcessor — AudioProcessor JUCE de MixMe (PHASE 2).
 //
 // NOUVEAU plugin VST3 à côté de MixMe (qu'on ne casse pas). Console multi-canal :
 // jusqu'à kMaxConsoleChannels (64) voies traitées dans UNE instance via le moteur
 // DSP mixme::dsp::ConsoleEngine (gain-sharing synchrone, déjà testé).
 //
-// Bus :
+// Bus (modèle standard d'automixeur) :
 //   - Entrée  "Channels" : N voies discrètes (déf 16, 1..64 négociable).
 //   - Sortie  "Channels" : même N (sorties par canal traitées in-place).
-//   - Sortie  "Master"   : stéréo, OPTIONNELLE (somme pannée des voies).
+//   PAS de bus "Master" séparé : le MIX = somme faite par l'HÔTE (repli stéréo de
+//   la piste). Le mètre master de l'UI vient du scratch interne du moteur
+//   (getMasterLevelDb()) ; le master gain/mute s'applique aux sorties par-voie.
 //
 // CONTRAINTE RT (CLAUDE.md §1.1) : processBlock() ne fait AUCUNE allocation,
 // AUCUN lock, AUCUNE I/O, AUCUNE exception. Les pointeurs de paramètres sont
@@ -37,7 +39,7 @@ public:
     ~ConsoleAudioProcessor() override;
 
     // ── Identification ───────────────────────────────────────────────────────
-    const juce::String getName() const override { return "MixMeConsole"; }
+    const juce::String getName() const override { return "MixMe"; }
     bool   hasEditor()           const override { return true;  }
     bool   acceptsMidi()         const override { return false; }
     bool   producesMidi()        const override { return false; }
@@ -260,6 +262,9 @@ private:
     std::atomic<float>* m_pGroupOverrideB { nullptr };
     std::atomic<float>* m_pGroupOverrideC { nullptr };
 
+    // MODE DE SORTIE MIX / STEMS (true = MIX sur sorties 1/2, false = par-voie).
+    std::atomic<float>* m_pMixOut { nullptr };
+
     // ── Pré-allocation du tableau de pointeurs canaux pour le moteur ─────────
     // Alloué dans prepareToPlay (HORS RT). En RT on ne fait que remplir les
     // premières m_numEngineChannels entrées avec des getWritePointer du buffer.
@@ -267,6 +272,13 @@ private:
 
     // Nombre de voies actives préparées dans le moteur (clamp ≤ kMaxCh).
     int m_numEngineChannels { 0 };
+
+    // ── Scratch du MIX STÉRÉO (mode MIX) ─────────────────────────────────────
+    // Le moteur écrit toujours le mix stéréo (master gain/mute déjà appliqué) ici
+    // pour alimenter le mètre master ET, en mode MIX, les sorties 1/2. Dimensionnés
+    // à samplesPerBlock dans prepareToPlay (HORS RT) ; en RT on n'écrit que dedans.
+    std::vector<float> m_mixScratchL;
+    std::vector<float> m_mixScratchR;
 
     // ── Détection de changement attack/release (évite recalcul exp inutile) ──
     // Touchés UNIQUEMENT par l'audio thread -> pas besoin d'atomic.

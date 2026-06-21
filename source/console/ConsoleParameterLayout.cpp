@@ -9,7 +9,7 @@
 #include <vector>
 
 // =============================================================================
-// ConsoleParameterLayout.cpp — création du layout APVTS de MixMeConsole.
+// ConsoleParameterLayout.cpp — création du layout APVTS de MixMe.
 //
 // Schéma (PHASE 2) :
 //   PAR CANAL ch ∈ [0, kMaxConsoleChannels) :
@@ -101,11 +101,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
     const int v = kParamVersion;
 
     std::vector<std::unique_ptr<RangedAudioParameter>> p;
-    // 12 globaux (5 + 6 masters de groupe + 1 dnEnable) + 47 par canal × 64 = 3020 params.
+    // 13 globaux (5 + 6 masters de groupe + 1 dnEnable + 1 mixOut) + 47 par canal × 64
+    //   = 3021 params.
     //   47 par canal = 9 (mix de base) + 19 (EQ PRO 6 étages) + 14 (gate 7 + comp 7,
     //   PHASE 4c) + 5 (voice de-noise : on/threshold/reduction/smoothing/stereoLink, PHASE 4d).
     // Réserver évite des réallocs (hors RT : construction au démarrage).
-    p.reserve(static_cast<std::size_t>(12 + 47 * mixme::dsp::ConsoleEngine::kMaxConsoleChannels));
+    p.reserve(static_cast<std::size_t>(13 + 47 * mixme::dsp::ConsoleEngine::kMaxConsoleChannels));
 
     // ── GLOBAUX ───────────────────────────────────────────────────────────────
     p.push_back(std::make_unique<AudioParameterFloat>(
@@ -158,6 +159,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout createConsoleParameterLayout
     // ── Moteur voice de-noise global (PHASE 4d) : OFF (0-lat) / ON (latence) ──
     p.push_back(std::make_unique<AudioParameterBool>(
         ParameterID { kDnEnable, v }, "Denoise Enable", false));
+
+    // ── MODE DE SORTIE MIX / STEMS ───────────────────────────────────────────
+    // true (déf) = MIX : somme stéréo automixée sur sorties 1/2 (reste silencieux).
+    // false = STEMS : par-voie en place (N entrées -> N sorties).
+    p.push_back(std::make_unique<AudioParameterBool>(
+        ParameterID { kMixOut, v }, "Output Mix (1-2)", true));
 
     // ── PAR CANAL (ch 0..63) ──────────────────────────────────────────────────
     for (int ch = 0; ch < mixme::dsp::ConsoleEngine::kMaxConsoleChannels; ++ch)

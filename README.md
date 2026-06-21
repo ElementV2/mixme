@@ -1,46 +1,63 @@
 # MixMe
 
-Plugin d'auto-mixage de volume au format **VST3**, en JUCE/CMake.
-Deux moteurs : **Rider** (riding de volume mono sur la voix) et **Automix**
-(gain-sharing multi-micros, mixage automatique à gain partagé).
+**Console d'automixage multi-canal** au format **VST3**, en JUCE/CMake. Un seul plugin traite
+jusqu'à **64 voies** dans la même instance, comme une table de mixage broadcast :
 
-> 🎛️ **Développement en cours = la console multi-canal `MixMeConsole`** (jusqu'à 64 voies,
-> EQ pro par canal, analyseur de spectre). **Toute reprise de session : lire `docs/CONSOLE.md`**
-> qui contient l'état complet (la mémoire locale de Claude ne voyage pas entre machines).
+- **Automixage à gain partagé** (gain-sharing) synchrone par groupes **a / b / c** — avec
+  poids par canal, NOM limiting et override « présentateur prioritaire ».
+- **EQ pro 6 étages** par canal (HPF → LF → LMF → HMF → HF → LPF) + analyseur de spectre.
+- **Gate + compresseur** par canal (`ChannelDynamics`).
+- **Voice de-noise STFT** par canal (`VoiceDenoiser`) — estimation de bruit automatique,
+  mode stéréo lié anti-pompage.
+- **Master** (fader/mute + vu-mètres) appliqué aux sorties, masters de groupe (MUTE /
+  OVERRIDE), layers de 16 voies.
+- **Sortie MIX / STEMS** (bouton `OUT`) : mode **MIX** (défaut) = mix stéréo automixé sur les
+  canaux 1/2 (route 1/2 → master partout) ; mode **STEMS** = sortie par-voie (l'hôte somme).
 
-Ce dépôt contient la **configuration Claude Code** pour construire le projet : le contexte
-(`CLAUDE.md`), les specs (`docs/`) et les sous-agents (`.claude/agents/`). Le code source
-(`source/`, `tests/`, `CMakeLists.txt`) est à générer par Claude Code en suivant ces specs.
+> 📖 **Toute reprise de session : lire `docs/CONSOLE.md`** — il contient l'état complet et fait
+> autorité (la mémoire locale de Claude Code ne voyage pas entre machines).
 
 ## Pourquoi VST3 only
-Pas de SDK AAX, pas de compte développeur Avid, pas de iLok, pas de signature PACE.
-Le VST3 marche partout (Reaper, Live, Cubase, Studio One, vMix...). Pour l'utiliser dans
-Pro Tools — qui ne charge pas de VST — on passe par un hôte-wrapper tiers (Blue Cat
-PatchWork, DDMF Metaplugin, ou Plugin Buddy gratuit). Le mode Automix reste fonctionnel
-dans ce cas car la communication inter-instances (`AutomixBus`) est interne au plugin.
+Pas de SDK AAX, pas de compte développeur Avid, pas de iLok, pas de signature PACE. Le VST3
+marche partout (Reaper, Live, Cubase, Studio One, vMix...). Pour l'utiliser dans Pro Tools —
+qui ne charge pas de VST — on passe par un hôte-wrapper tiers (Blue Cat PatchWork, DDMF
+Metaplugin, ou Plugin Buddy gratuit). L'automix reste pleinement fonctionnel : toute la
+console vit dans une seule instance, indépendamment de l'hôte.
 
-## Prérequis hors repo (à faire manuellement)
+## Prérequis hors repo
 - **JUCE 7+** (récupéré par CMake/FetchContent — le VST3 SDK y est embarqué).
 - **CMake** + un compilateur C++20 (MSVC sur Windows, Xcode/clang sur macOS).
 - **Reaper** (ou tout hôte VST3) pour le dev/debug rapide.
-- **pluginval** pour la validation.
+- `pluginval.exe` est **committé à la racine** du repo (Windows x64) — aucune récupération.
 - (Distribution propriétaire fermée : licence JUCE commerciale.)
 
-## Ordre de bootstrap suggéré (à donner à Claude Code)
-1. `build-engineer` : créer `CMakeLists.txt` (JUCE via FetchContent, cible VST3, cible de
-   tests).
-2. `dsp-engineer` : `DspTypes.h`, `LevelDetector`, `GainSmoother` + tests
-   (`audio-test-engineer`). Faire passer `ctest`.
-3. `dsp-engineer` : `SpeechGate`, `RiderEngine` + tests + null test.
-4. `dsp-engineer` : `AutomixBus` (double-buffer atomique) puis `AutomixEngine` + tests,
-   y compris test ThreadSanitizer.
-5. `juce-plugin-engineer` : `ParameterIDs`, `ParameterLayout`, `PluginProcessor`
-   (routage, bus + sidechain, state). Valider `pluginval --strictness-level 10`.
-6. `ui-engineer` : `PluginEditor`, meters, `RiderFaderView`, LookAndFeel.
-7. `realtime-safety-reviewer` : audit de tout le chemin audio thread.
-8. Tester dans Reaper, puis (si besoin Pro Tools) charger le VST3 dans un hôte-wrapper.
+## Build
+```bash
+cmake -B build                                        # configure (FetchContent JUCE)
+cmake --build build --config Debug --target MixMe     # VST3 (+ Standalone preview dev)
+cmake --build build --config Debug --target dsp_tests # tests headless DSP
+ctest --test-dir build -C Debug                       # doit être vert
+"./pluginval.exe" --strictness-level 10 --validate "build/MixMe_artefacts/Debug/VST3/MixMe.vst3"
+```
+
+## Structure du code
+```
+source/
+├── dsp/        # DSP core C++ pur, host-agnostic, testable headless
+│   ├── DspTypes.h · Biquad.h · Fft.h
+│   ├── LevelDetector · GainSmoother
+│   ├── ConsoleEngine         # automix multi-canal synchrone (cœur)
+│   ├── ChannelDynamics       # gate + compresseur
+│   └── VoiceDenoiser         # voice de-noise STFT
+└── console/    # couche plugin + UI (JUCE)
+    ├── ConsoleProcessor · ConsoleParameterLayout · ConsoleParameterIDs
+    └── ui/     # ConsoleEditor, ChannelStrip, EQ/Dynamics/Denoise editors, LookAndFeel
+tests/          # Catch2, headless (ne linke pas JUCE)
+```
 
 ## Documents
-- `CLAUDE.md` — contraintes, build, conventions, paramètres (chargé auto par Claude Code).
-- `docs/ARCHITECTURE.md` — structure en 3 couches, cycle de vie audio, AutomixBus.
-- `docs/DSP_SPEC.md` — spécification des algorithmes (Rider + gain-sharing), tests attendus.
+- `CLAUDE.md` — contraintes RT, build, conventions, paramètres (chargé auto par Claude Code).
+- `docs/CONSOLE.md` — **état complet** : archi, DSP, params, UI, build, ce qui reste à faire.
+- `docs/ARCHITECTURE.md` — structure en 3 couches (DSP core / plugin / UI), cycle de vie audio.
+- `docs/DSP_SPEC.md` — spécification des algorithmes (gain-sharing, EQ, gate/comp, de-noise).
+- `GUIDE_MixMe.txt` — guide utilisateur (prise en main, dépannage).

@@ -29,16 +29,24 @@ FetchContent_MakeAvailable(JUCE)
 enable_testing()
 add_subdirectory(tests)
 
-# ── Cible plugin VST3 ────────────────────────────────────────────────────────
+# =============================================================================
+# Cible plugin VST3 — MixMe : console d'automixage multi-canal (jusqu'à 64 voies)
+#   Un seul processBlock, gain-sharing synchrone (ConsoleEngine) + EQ pro 6 étages
+#   + gate/comp + voice de-noise STFT par canal. DSP core C++ pur (headless,
+#   testable) ; couche plugin/UI dans source/console/. Cible : VST3 (+ Standalone
+#   pour la prévisualisation UI en dev).
+# =============================================================================
 juce_add_plugin(MixMe
     # ── Identité (STABLE — NE JAMAIS CHANGER) ────────────────────────────────
     # Modifier PLUGIN_MANUFACTURER_CODE ou PLUGIN_CODE entre versions invalide
     # les sessions enregistrées dans les DAWs (les instances ne sont plus retrouvées).
     PLUGIN_MANUFACTURER_CODE Mxme        # 4 chars uniques pour MixMe Audio
-    PLUGIN_CODE              Mxm1        # 4 chars uniques pour ce plugin
+    PLUGIN_CODE              Mxc1        # 4 chars uniques pour ce plugin — NE JAMAIS CHANGER
 
-    # ── Formats : VST3 UNIQUEMENT (CLAUDE.md §1.3) ───────────────────────────
-    FORMATS                  VST3
+    # ── Formats : VST3 (distribution) + Standalone (PREVIEW DEV uniquement) ───
+    # Le Standalone n'est qu'un outil de prévisualisation de l'UI (fenêtre qui
+    # reste ouverte). La distribution reste VST3 only (CLAUDE.md §1.3).
+    FORMATS                  VST3 Standalone
 
     # ── Métadonnées ──────────────────────────────────────────────────────────
     PLUGIN_NAME              "MixMe"
@@ -57,7 +65,7 @@ juce_add_plugin(MixMe
     NEEDS_MIDI_OUTPUT        FALSE
     IS_MIDI_EFFECT           FALSE
 
-    # ── Copie après build pour test rapide dans Reaper (CLAUDE.md §Tâche 1) ──
+    # ── Copie après build pour test rapide dans Reaper (CLAUDE.md §3) ────────
     COPY_PLUGIN_AFTER_BUILD  TRUE
 )
 
@@ -67,23 +75,24 @@ juce_generate_juce_header(MixMe)
 # ── Sources ───────────────────────────────────────────────────────────────────
 target_sources(MixMe
     PRIVATE
-        # DSP core (C++ pur, host-agnostic)
+        # DSP core (C++ pur, host-agnostic, testable headless)
         source/dsp/LevelDetector.cpp
         source/dsp/GainSmoother.cpp
-        source/dsp/SpeechGate.cpp
-        source/dsp/RiderEngine.cpp
-        source/dsp/AutomixEngine.cpp
-        source/dsp/AutomixBus.cpp
+        source/dsp/ConsoleEngine.cpp
+        source/dsp/ChannelDynamics.cpp
+        source/dsp/VoiceDenoiser.cpp
 
-        # Couche plugin (JUCE)
-        source/plugin/PluginProcessor.cpp
-        source/plugin/ParameterLayout.cpp
+        # Couche plugin console (JUCE)
+        source/console/ConsoleProcessor.cpp
+        source/console/ConsoleParameterLayout.cpp
 
-        # Couche UI (JUCE)
-        source/ui/PluginEditor.cpp
-        source/ui/LevelMeter.cpp
-        source/ui/RiderFaderView.cpp
-        source/ui/MixMeLookAndFeel.cpp
+        # Couche UI console (JUCE)
+        source/console/ui/ConsoleLookAndFeel.cpp
+        source/console/ui/ChannelStripComponent.cpp
+        source/console/ui/ConsoleEditor.cpp
+        source/console/ui/EqEditorComponent.cpp
+        source/console/ui/DynamicsEditorComponent.cpp
+        source/console/ui/DenoiseEditorComponent.cpp
 )
 
 # ── Includes ──────────────────────────────────────────────────────────────────
@@ -134,116 +143,5 @@ if(MSVC)
         /utf-8      # Encodage UTF-8 pour les sources (commentaires français)
         /EHsc       # Exception C++ standard
         /MP         # Compilation parallèle
-    )
-endif()
-
-# =============================================================================
-# Cible plugin VST3 — MixMeConsole (PHASE 2, console multi-canal)
-#   NOUVEAU plugin à côté de MixMe (qu'on NE casse PAS). Réutilise le DSP core
-#   (mêmes .cpp), avec sa propre couche plugin source/console/*. Cible : VST3.
-# =============================================================================
-juce_add_plugin(MixMeConsole
-    # ── Identité (STABLE — NE JAMAIS CHANGER) ────────────────────────────────
-    # Même fabricant que MixMe ; PLUGIN_CODE NOUVEAU et distinct (sinon collision
-    # d'UID VST3 entre les deux plugins). Modifier ces codes invaliderait les
-    # sessions enregistrées dans les DAWs.
-    PLUGIN_MANUFACTURER_CODE Mxme        # 4 chars fabricant (identique à MixMe)
-    PLUGIN_CODE              Mxc1        # 4 chars uniques MixMeConsole — NE JAMAIS CHANGER
-
-    # ── Formats : VST3 (distribution) + Standalone (PREVIEW DEV uniquement) ───
-    # Le Standalone n'est qu'un outil de prévisualisation de l'UI (fenêtre qui
-    # reste ouverte). La distribution reste VST3 only (CLAUDE.md §1.3).
-    FORMATS                  VST3 Standalone
-
-    # ── Métadonnées ──────────────────────────────────────────────────────────
-    PLUGIN_NAME              "MixMeConsole"
-    PRODUCT_NAME             "MixMeConsole"
-    COMPANY_NAME             "MixMe Audio"
-    COMPANY_WEBSITE          "https://github.com/mixme-audio"
-    COMPANY_EMAIL            "contact via GitHub issues"
-    BUNDLE_ID                "com.mixme-audio.MixMeConsole"
-
-    # ── Catégorie VST3 : Fx|Dynamics (CLAUDE.md §1.3) ────────────────────────
-    VST3_CATEGORIES          "Fx" "Dynamics"
-
-    # ── Type de plugin ────────────────────────────────────────────────────────
-    IS_SYNTH                 FALSE
-    NEEDS_MIDI_INPUT         FALSE
-    NEEDS_MIDI_OUTPUT        FALSE
-    IS_MIDI_EFFECT           FALSE
-
-    # ── Copie après build pour test rapide dans Reaper ───────────────────────
-    COPY_PLUGIN_AFTER_BUILD  TRUE
-)
-
-juce_generate_juce_header(MixMeConsole)
-
-target_sources(MixMeConsole
-    PRIVATE
-        # DSP core RÉUTILISÉ (mêmes .cpp que MixMe ; partagés, non dupliqués)
-        source/dsp/LevelDetector.cpp
-        source/dsp/GainSmoother.cpp
-        source/dsp/SpeechGate.cpp
-        source/dsp/RiderEngine.cpp
-        source/dsp/AutomixEngine.cpp
-        source/dsp/AutomixBus.cpp
-        source/dsp/ConsoleEngine.cpp
-        source/dsp/ChannelDynamics.cpp
-        source/dsp/VoiceDenoiser.cpp
-
-        # Couche plugin console (JUCE) — SON propre createPluginFilter()
-        source/console/ConsoleProcessor.cpp
-        source/console/ConsoleParameterLayout.cpp
-
-        # Couche UI console (PHASE 3 + PHASE 4b-3 + PHASE 4c dyn/denoise)
-        source/console/ui/ConsoleLookAndFeel.cpp
-        source/console/ui/ChannelStripComponent.cpp
-        source/console/ui/ConsoleEditor.cpp
-        source/console/ui/EqEditorComponent.cpp
-        source/console/ui/DynamicsEditorComponent.cpp
-        source/console/ui/DenoiseEditorComponent.cpp
-)
-
-target_include_directories(MixMeConsole
-    PRIVATE
-        source
-)
-
-target_compile_definitions(MixMeConsole
-    PUBLIC
-        JUCE_WEB_BROWSER=0
-        JUCE_USE_CURL=0
-        JUCE_VST3_CAN_REPLACE_VST2=0
-        JUCE_DISPLAY_SPLASH_SCREEN=0
-        JUCE_REPORT_APP_USAGE=0
-)
-
-target_link_libraries(MixMeConsole
-    PRIVATE
-        juce::juce_audio_basics
-        juce::juce_audio_devices
-        juce::juce_audio_formats
-        juce::juce_audio_plugin_client
-        juce::juce_audio_processors
-        juce::juce_audio_utils
-        juce::juce_core
-        juce::juce_data_structures
-        juce::juce_dsp
-        juce::juce_events
-        juce::juce_graphics
-        juce::juce_gui_basics
-        juce::juce_gui_extra
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags
-        juce::juce_recommended_warning_flags
-)
-
-if(MSVC)
-    target_compile_options(MixMeConsole PRIVATE
-        /W3
-        /utf-8
-        /EHsc
-        /MP
     )
 endif()

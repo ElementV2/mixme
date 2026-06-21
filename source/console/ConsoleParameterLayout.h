@@ -4,7 +4,7 @@
 
 namespace mixme::console {
 
-/// Crée et retourne le layout complet des paramètres APVTS de MixMeConsole :
+/// Crée et retourne le layout complet des paramètres APVTS de MixMe :
 /// 9 paramètres PAR CANAL × kMaxConsoleChannels (64) + 5 paramètres GLOBAUX.
 /// Construit programmatiquement (ConsoleParameterIDs::chParam). Appelé depuis le
 /// constructeur de ConsoleAudioProcessor.

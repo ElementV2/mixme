@@ -28,10 +28,6 @@ FetchContent_MakeAvailable(Catch2)
 set(MIXME_DSP_SOURCES
     ${CMAKE_SOURCE_DIR}/source/dsp/LevelDetector.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/GainSmoother.cpp
-    ${CMAKE_SOURCE_DIR}/source/dsp/SpeechGate.cpp
-    ${CMAKE_SOURCE_DIR}/source/dsp/RiderEngine.cpp
-    ${CMAKE_SOURCE_DIR}/source/dsp/AutomixEngine.cpp
-    ${CMAKE_SOURCE_DIR}/source/dsp/AutomixBus.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/ConsoleEngine.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/ChannelDynamics.cpp
     ${CMAKE_SOURCE_DIR}/source/dsp/VoiceDenoiser.cpp
@@ -42,13 +38,6 @@ add_executable(dsp_tests
     TestMain.cpp
     LevelDetectorTests.cpp
     GainSmootherTests.cpp
-    SpeechGateTests.cpp
-    RiderEngineTests.cpp
-    AutomixEngineTests.cpp
-    AutomixBusTests.cpp
-    AutomixStressTests.cpp
-    RegressionTests.cpp
-    AutomixChannelModeTests.cpp
     ConsoleEngineTests.cpp
     ChannelDynamicsTests.cpp
     VoiceDenoiserTests.cpp
@@ -88,5 +77,11 @@ endif()
 # ── Enregistrement ctest ─────────────────────────────────────────────────────
 # Permet : ctest --test-dir build --output-on-failure -C Debug
 include(CTest)
-include(Catch)
-catch_discover_tests(dsp_tests)
+
+# Enregistrement ctest : on lance le binaire ENTIER comme une seule entrée ctest
+# (Catch2 retourne != 0 si une assertion échoue). On évite catch_discover_tests
+# qui enregistre chaque cas par son NOM : les noms de tests accentués (français)
+# sont mal encodés à l'invocation sous Windows -> ctest ne retrouve pas le test et
+# le marque Failed à tort, alors que le binaire passe. La granularité par cas reste
+# disponible en lançant directement ./build/tests/<config>/dsp_tests (CLAUDE.md §3).
+add_test(NAME dsp_tests COMMAND dsp_tests)

@@ -6,11 +6,16 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 
 // =============================================================================
-// ConsoleProcessor.cpp — implémentation de MixMeConsole (PHASE 2).
+// ConsoleProcessor.cpp — implémentation de MixMe (PHASE 2).
 //
 // Route TOUTES les voies du bus principal "Channels" vers mixme::dsp::ConsoleEngine
-// dans UN seul processBlock (gain-sharing synchrone, pas d'AutomixBus). Le master
-// stéréo optionnel reçoit la somme pannée des voies.
+// dans UN seul processBlock (gain-sharing synchrone, pas de bus inter-instances).
+// MODE DE SORTIE (param global kMixOut) :
+//   - MIX (déf)  : le plugin somme lui-même et sort son MIX STÉRÉO AUTOMIXÉ sur les
+//                  sorties 1/2 (le reste en silence) -> routing trivial (1/2 -> master).
+//   - STEMS      : N entrées -> N sorties par-voie en place (mix laissé à l'hôte).
+// Le mix stéréo est TOUJOURS calculé par le moteur (scratch m_mixScratchL/R) pour
+// alimenter le mètre master, et copié sur les sorties 1/2 uniquement en mode MIX.
 //
 // RT-safety (CLAUDE.md §1.1) : tous les setters du moteur sont des stores
 // scalaires ; ScopedNoDenormals ; aucune allocation/lock/IO/exception ; m_chanPtrs
@@ -20,17 +25,21 @@
 namespace mixme::console {
 
 // ── Bus (CLAUDE.md §6, adapté multi-canal) ───────────────────────────────────
+//   Modèle standard d'automixeur : N entrées -> N sorties, traitement PAR-VOIE
+//   en place. PAS de bus de sortie "Master" séparé. Selon le param mixOut :
+//   MIX (défaut) = le plugin somme et écrit le mix stéréo sur les sorties 1/2 ;
+//   STEMS = sorties par-voie, le mix est la somme faite par l'hôte.
 //   Entrée "Channels" : discrete, kDefaultChannels par défaut (négociable 1..64).
 //   Sortie "Channels" : même compte (sorties par canal traitées in-place).
-//   Sortie "Master"   : stéréo, OPTIONNELLE (false).
+//   Le master gain/mute de l'UI s'applique AUX SORTIES PAR-VOIE ; le mètre master
+//   est calculé par le moteur via son scratch interne (getMasterLevelDb()).
 ConsoleAudioProcessor::BusesProperties ConsoleAudioProcessor::buildBusesProperties()
 {
     const auto chans = juce::AudioChannelSet::discreteChannels(kDefaultChannels);
 
     return BusesProperties()
         .withInput ("Channels", chans, true)
-        .withOutput("Channels", chans, true)
-        .withOutput("Master",   juce::AudioChannelSet::stereo(), false);
+        .withOutput("Channels", chans, true);
 }
 
 // ── Constructeur ─────────────────────────────────────────────────────────────
@@ -150,7 +159,8 @@ void ConsoleAudioProcessor::cacheParameterPointers()
     m_pGroupOverrideB = m_apvts.getRawParameterValue(kGroupOverrideB);
     m_pGroupOverrideC = m_apvts.getRawParameterValue(kGroupOverrideC);
 
-    m_pDnEnable = m_apvts.getRawParameterValue(kDnEnable);
+    m_pDnEnable  = m_apvts.getRawParameterValue(kDnEnable);
+    m_pMixOut    = m_apvts.getRawParameterValue(kMixOut);
 }
 
 // ── Cycle de vie audio ───────────────────────────────────────────────────────
@@ -176,6 +186,11 @@ void ConsoleAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     if (static_cast<int>(m_chanPtrs.size()) < kMaxCh)
         m_chanPtrs.assign(static_cast<std::size_t>(kMaxCh), nullptr);
 
+    // Scratch du MIX STÉRÉO : dimensionné à la taille de bloc max (HORS RT). En RT,
+    // on borne toujours numSamples <= cette taille (sinon on passe nullptr -> skip).
+    m_mixScratchL.assign(static_cast<std::size_t>(juce::jmax(0, samplesPerBlock)), 0.0f);
+    m_mixScratchR.assign(static_cast<std::size_t>(juce::jmax(0, samplesPerBlock)), 0.0f);
+
     // Latence : 0 si denoise OFF, kLatencySamples si voice de-noise actif. Opt-in,
     // déclarée à l'hôte (CLAUDE.md §1.2). Aligne aussi le moteur sur l'état courant.
     const bool dnOn = (m_pDnEnable != nullptr) && (m_pDnEnable->load() > 0.5f);
@@ -190,8 +205,8 @@ void ConsoleAudioProcessor::releaseResources()
 
 // =============================================================================
 // isBusesLayoutSupported
-//   Accepte : main IN channels == main OUT channels, compte ∈ [1, kMaxCh] ;
-//             master OUT = désactivé OU stéréo. Refuse le reste.
+//   Accepte : main IN channels == main OUT channels, compte ∈ [1, kMaxCh].
+//   Plus de bus "Master" : N entrées -> N sorties par-voie uniquement.
 //   Tolérant sur le TYPE de set du bus principal (discrete/named) pour que des
 //   hôtes variés négocient n'importe quel compte 1..64 -> on ne teste QUE le
 //   nombre de canaux, pas l'identité exacte du AudioChannelSet.
@@ -212,14 +227,6 @@ bool ConsoleAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) c
         return false;
     if (inCount != outCount)
         return false;
-
-    // Bus de sortie "Master" (index 1) : optionnel. S'il est actif, stéréo only.
-    if (layouts.outputBuses.size() > 1)
-    {
-        const auto& master = layouts.outputBuses.getReference(1);
-        if (! master.isDisabled() && master != juce::AudioChannelSet::stereo())
-            return false;
-    }
 
     return true;
 }
@@ -391,22 +398,22 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         ++validCh;
     }
 
-    // ── Master stéréo optionnel ──────────────────────────────────────────────
-    float* masterL = nullptr;
-    float* masterR = nullptr;
-    if (auto* masterBus = getBus(false, 1); masterBus != nullptr && masterBus->isEnabled())
-    {
-        auto masterBuf = getBusBuffer(buffer, false, 1);
-        if (masterBuf.getNumChannels() >= 1 && masterBuf.getNumSamples() >= numSamples)
-            masterL = masterBuf.getWritePointer(0);
-        if (masterBuf.getNumChannels() >= 2 && masterBuf.getNumSamples() >= numSamples)
-            masterR = masterBuf.getWritePointer(1);
-    }
+    // ── Traitement moteur (canaux in-place + scratch MIX stéréo) ─────────────
+    // On passe TOUJOURS m_mixScratchL/R comme masterL/R : le moteur applique le
+    // master gain/mute AUX SORTIES PAR-VOIE en place ET zéro-initialise puis accumule
+    // le MIX STÉRÉO PANNÉ (master gain/mute déjà appliqué) dans le scratch. Ce mix
+    // alimente getMasterLevelDb() (mètre UI) ET, en mode MIX, les sorties 1/2.
+    // Gardes : pointeurs valides seulement si numSamples tient dans le scratch.
+    float* mixL = (numSamples <= static_cast<int>(m_mixScratchL.size()))
+                      ? m_mixScratchL.data() : nullptr;
+    float* mixR = (numSamples <= static_cast<int>(m_mixScratchR.size()))
+                      ? m_mixScratchR.data() : nullptr;
 
-    // ── Traitement moteur (le moteur écrit les canaux in-place + le master) ──
-    if (validCh > 0 && numSamples > 0)
+    const bool mixMode = (m_pMixOut != nullptr) && (m_pMixOut->load() > 0.5f);
+
+    if (validCh > 0 && numSamples > 0 && mixL != nullptr && mixR != nullptr)
     {
-        m_engine.processBlock(m_chanPtrs.data(), validCh, numSamples, masterL, masterR);
+        m_engine.processBlock(m_chanPtrs.data(), validCh, numSamples, mixL, mixR);
 
         // ── Publier les mirrors de visualisation (RT-safe, stores RELAXED) ───
         // Snapshot des getters non-atomiques du moteur APRÈS traitement, vers les
@@ -415,23 +422,48 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
         publishVisualisation();
 
         // ── Pousser la SORTIE de la voie analysée dans le FIFO spectre ───────
-        // Voie sélectionnée par l'UI (hors RT). Si valide, on écrit les numSamples
-        // échantillons de sortie (m_chanPtrs[ch], déjà traité in-place) dans le FIFO
-        // lock-free. AbstractFifo borne l'écriture à l'espace libre -> si plein, on
-        // écrit ce qui rentre et on skippe le reste (pas de blocage, pas d'alloc).
+        // Fait AVANT de réécrire les sorties (mode MIX) pour ne pas perturber
+        // l'analyseur par-voie : il lit toujours la sortie traitée par-voie.
         pushSpectrumSamples(numSamples, validCh);
+
+        // ── ROUTAGE DE SORTIE : MIX (1/2) vs STEMS (par-voie) ────────────────
+        // En MODE MIX, on écrase les sorties du bus principal par le mix stéréo :
+        // seuls les canaux 1/2 portent le mix, le reste est mis à zéro -> routing
+        // trivial dans l'hôte (1/2 -> master). En MODE STEMS, on ne touche à rien
+        // (les sorties par-voie traitées in-place sont conservées).
+        if (mixMode)
+        {
+            const int outCh = mainBus.getNumChannels();
+            if (outCh >= 2)
+            {
+                juce::FloatVectorOperations::copy(mainBus.getWritePointer(0), mixL, numSamples);
+                juce::FloatVectorOperations::copy(mainBus.getWritePointer(1), mixR, numSamples);
+                for (int ch = 2; ch < outCh; ++ch)
+                    juce::FloatVectorOperations::clear(mainBus.getWritePointer(ch), numSamples);
+            }
+            else if (outCh == 1)
+            {
+                // Sortie mono : repli (L+R)/2.
+                float* dst = mainBus.getWritePointer(0);
+                juce::FloatVectorOperations::copy(dst, mixL, numSamples);
+                juce::FloatVectorOperations::add(dst, mixR, numSamples);
+                juce::FloatVectorOperations::multiply(dst, 0.5f, numSamples);
+            }
+        }
     }
     else
     {
-        if (masterL != nullptr || masterR != nullptr)
+        // Cas dégénéré (aucun canal valide / bloc trop grand). En MODE MIX, on clear
+        // les sorties pour ne pas laisser de résidu sur 1/2 (et au-delà). En MODE
+        // STEMS, on laisse les sorties par-voie telles quelles (traitées in-place).
+        if (mixMode && numSamples > 0)
         {
-            // Aucun canal valide mais master actif : éviter un master non initialisé.
-            if (masterL != nullptr) juce::FloatVectorOperations::clear(masterL, numSamples);
-            if (masterR != nullptr) juce::FloatVectorOperations::clear(masterR, numSamples);
+            const int outCh = mainBus.getNumChannels();
+            for (int ch = 0; ch < outCh; ++ch)
+                juce::FloatVectorOperations::clear(mainBus.getWritePointer(ch), numSamples);
         }
 
-        // Cas dégénéré (aucun canal valide) : publier des valeurs neutres pour que
-        // l'UI ne fige pas de vieilles valeurs.
+        // On publie des valeurs neutres pour que l'UI ne fige pas de vieilles valeurs.
         publishNeutralVisualisation();
     }
 }
@@ -585,9 +617,8 @@ void ConsoleAudioProcessor::setStateInformation(const void* data, int sizeInByte
 
 // =============================================================================
 // Point d'entrée JUCE — createPluginFilter() : instancie ConsoleAudioProcessor.
-//   ATTENTION : ce createPluginFilter() est COMPILÉ UNIQUEMENT dans le target
-//   MixMeConsole (sources source/console/*). Le target MixMe a le sien
-//   (source/plugin/PluginProcessor.cpp). Jamais les deux dans le même binaire.
+//   C'est le seul AudioProcessor du projet (cible unique MixMe, sources
+//   source/console/* + DSP core source/dsp/*).
 // =============================================================================
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {

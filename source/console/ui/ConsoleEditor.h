@@ -11,7 +11,7 @@
 #include "../ConsoleProcessor.h"
 
 // =============================================================================
-// ConsoleEditor — éditeur principal de MixMeConsole.
+// ConsoleEditor — éditeur principal de MixMe.
 //
 // Layout simplifié (remaniement Phase 5) :
 //   ┌──────────────────────────────────────────────────────────────┐
@@ -99,6 +99,7 @@ private:
     // Wordmark MIXME (optionnel, label simple)
     juce::TextButton m_presetBtn;
     juce::TextButton m_clearSoloBtn;
+    juce::TextButton m_outModeBtn;     // bascule MODE DE SORTIE MIX / STEMS (kMixOut)
     juce::TextButton m_viewMixmeBtn;   // bascule vers vue strips
     juce::TextButton m_viewDynEQBtn;   // bascule vers vue EQ
     juce::TextButton m_viewDynBtn;     // bascule vers vue Gate/Comp
@@ -132,6 +133,9 @@ private:
     // Attachments master
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> m_masterFaderAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_masterMuteAttach;
+
+    // Attachment MODE DE SORTIE MIX / STEMS (top bar).
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> m_outModeAttach;
 
     // ── RIGHT PANEL ────────────────────────────────────────────────────────────
     // Contient : MUTE OVERRIDE a/b/c (déplacé depuis l'ex-panneau gauche)

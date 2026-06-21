@@ -5,11 +5,11 @@
 //
 // Reference : source/dsp/ConsoleEngine.h, ConsoleEngine.cpp, docs/DSP_SPEC.md SS4.
 //
-// ARCHITECTURE ConsoleEngine vs AutomixEngine :
-//   ConsoleEngine traite TOUTES les voies dans le MEME processBlock : pas de
-//   AutomixBus, pas de retard d'un bloc, sommes calculees exactement sur le
-//   bloc courant. Cela rend la convergence plus previsible et les tolerances
-//   plus serrées que pour AutomixEngine.
+// ARCHITECTURE ConsoleEngine :
+//   ConsoleEngine traite TOUTES les voies dans le MEME processBlock : pas de bus
+//   inter-instances, pas de retard d'un bloc, sommes calculees exactement sur le
+//   bloc courant. Cela rend la convergence previsible et autorise des tolerances
+//   serrées dans les tests.
 //
 // CONVENTIONS DE SIGNAUX :
 //   channelData est in/out IN-PLACE par canal (mono). On cree des buffers
@@ -159,8 +159,7 @@ static std::unique_ptr<ConsoleEngine> cePrepare(int numChannels,
 //
 // Tolerance sigma : +/-0.2 autour de 1.0.
 //   L'ecart sur sigma provient uniquement du GainSmoother (lissage) ; le
-//   calcul interne des sommes est exact. Tolerance plus serrée que AutomixEngine
-//   (0.3) car pas de retard de bloc.
+//   calcul interne des sommes est exact. Tolerance serrée (pas de retard de bloc).
 // =============================================================================
 
 TEST_CASE("ConsoleEngine: 2 canaux egaux groupe a -> chacun ~ -3 dB, sigma=1",
@@ -1090,7 +1089,7 @@ TEST_CASE("ConsoleEngine: master stereo et pan",
 //   NOM_eff = (3p)^2 / (3*p^2) = 3. Arrondi => 3.
 //   Tolerance : ±1 (getNomCount arrondit NOM_eff a l'entier).
 //
-// NOTE ConsoleEngine vs AutomixEngine :
+// NOTE ConsoleEngine :
 //   ConsoleEngine calcule NOM_eff exactement dans le bloc courant (pas de retard).
 //   La convergence de NOM_eff depend uniquement du LevelDetector (qui filtre les
 //   puissances). Apres 300 blocs, la convergence est complete.
@@ -2678,4 +2677,99 @@ TEST_CASE("ConsoleEngine EQ: changement a chaud recalcule les coefficients",
     INFO("Ratio RMS (+6 dB) / (-6 dB) au centre 750 Hz = " << ratioDb
          << " dB (theorique 12 dB, exige > 6 dB)");
     REQUIRE(ratioDb > 6.0f);
+}
+
+// =============================================================================
+// TEST : PAIRE STEREO LIEE = UNE SEULE voix d'automix, GAIN IDENTIQUE L=R.
+//
+// Contexte du bug corrige : avant le fix, chaque voie d'une paire stereo liee
+// (voiceLink) calculait SON PROPRE gain d'automix (detection par voie). Comme L
+// et R portent des niveaux differents (musique stereo), L et R etaient attenues
+// DIFFEREMMENT => l'image stereo se desequilibrait/wobblait et le niveau changeait
+// (l'utilisateur entendait la musique "passer en mono / changer de son").
+//
+// Apres le fix, une paire liee se comporte comme UNE voix :
+//   - le MAITRE porte l'energie combinee L+R, la partenaire ne contribue pas ;
+//   - le MEME gain automix lisse est applique echantillon par echantillon a L et R ;
+//   - la paire compte comme ~1 dans le NOM du groupe (pas ~2).
+//
+// Montage : 2 voies, voiceLink sur la voie 0 (maitre), pan -1 (full L) / +1 (full
+// R). On alimente L et R avec des niveaux DIFFERENTS (R = 0.5*L) pour mettre en
+// evidence le wobble. Mode Auto, meme groupe a. Apres convergence on verifie :
+//   (a) les DEUX voies ont le meme automixGainDb (gain partage exact),
+//   (b) le rapport sortie R/L ~ rapport entree R/L (image preservee, pas de wobble),
+//   (c) la paire compte comme ~1 dans getNomEff/getNomCount (et pas ~2).
+//
+// Tolerances :
+//   (a) WithinAbs 1e-4 : le gain partage est une RECOPIE exacte (chR.automixGainDb
+//       = ch.automixGainDb) ; tolerance quasi-nulle, marge pour le float.
+//   (b) +/-6% sur le rapport R/L : le gain lineaire commun par echantillon se
+//       simplifie dans le rapport ; reste l'ecart pan equal-power (cos vs sin pour
+//       pan -1/+1 => panL=1, panR=1 cote master, mais ici on mesure la SORTIE
+//       in-place data[] AVANT pan) + residus de phase entre les deux sinus.
+//   (c) getNomEff dans [0.7, 1.3], getNomCount == 1 : une paire = une voix.
+// =============================================================================
+
+TEST_CASE("ConsoleEngine: paire stereo liee = une voix, gain L=R, image preservee",
+          "[console_engine][voice_link][stereo]")
+{
+    const int bs   = 256;
+    const int nBlk = 400;
+    const float sr = 44100.0f;
+
+    auto eng = cePrepare(2, sr, 2.0f, 5.0f, bs);
+
+    // Voie 0 = maitre (full L), voie 1 = partenaire (full R), STEREO LIE.
+    eng->setMode(0, ConsoleEngine::ChannelMode::Auto);
+    eng->setMode(1, ConsoleEngine::ChannelMode::Auto);
+    eng->setGroup(0, 0);
+    eng->setGroup(1, 0);
+    eng->setWeightDb(0, 0.0f);
+    eng->setWeightDb(1, 0.0f);
+    eng->setNomLimit(0, 2);
+    eng->setNomLimit(1, 2);
+    eng->setPan(0, -1.0f);   // full L
+    eng->setPan(1, +1.0f);   // full R
+    eng->setVoiceLink(0, true);   // appaire 0 avec 1
+
+    // R = 0.5 * L (niveaux DIFFERENTS pour exposer un eventuel wobble).
+    const float ampL = 0.200f;
+    const float ampR = 0.100f;   // = 0.5 * ampL
+    auto sigL = ceMakeSine(ampL, bs * nBlk + bs,  600.0f, sr);
+    auto sigR = ceMakeSine(ampR, bs * nBlk + bs,  600.0f, sr);
+
+    std::vector<std::vector<float>> signals = { sigL, sigR };
+    std::vector<std::vector<float>> work(2, std::vector<float>(static_cast<std::size_t>(bs), 0.0f));
+
+    ceRunBlocks(*eng, signals, work, bs, nBlk);
+
+    // (a) Gain automix IDENTIQUE sur les deux voies (gain partage).
+    const float g0 = eng->getAutomixGainDb(0);
+    const float g1 = eng->getAutomixGainDb(1);
+    INFO("automixGainDb voie 0 (maitre) = " << g0);
+    INFO("automixGainDb voie 1 (partenaire) = " << g1);
+    REQUIRE_THAT(g1, WithinAbs(g0, 1e-4f));
+
+    // (b) Rapport sortie R/L ~ rapport entree R/L (image preservee).
+    // Les buffers de travail contiennent la SORTIE in-place de chaque voie.
+    const float outRmsL = rmsOfRaw(work[0].data(), bs);
+    const float outRmsR = rmsOfRaw(work[1].data(), bs);
+    REQUIRE(outRmsL > 1e-5f);
+    REQUIRE(outRmsR > 1e-5f);
+    const float outRatio = outRmsR / outRmsL;
+    const float inRatio  = ampR / ampL;   // = 0.5
+    INFO("rapport sortie R/L = " << outRatio << " (attendu ~ " << inRatio << ")");
+    // +/-6% : si L et R recevaient des gains differents (bug), le rapport sortie
+    // devierait nettement du rapport entree (wobble). Ici le gain commun se
+    // simplifie => rapport preserve.
+    REQUIRE_THAT(outRatio, WithinAbs(inRatio, 0.06f * inRatio));
+
+    // (c) La paire compte comme ~1 voix dans le NOM (et PAS ~2).
+    const float nomEff   = eng->getNomEff(0);
+    const int   nomCount = eng->getNomCount(0);
+    INFO("getNomEff(0) = " << nomEff << " (attendu ~1, une paire = une voix)");
+    INFO("getNomCount(0) = " << nomCount << " (attendu 1)");
+    REQUIRE(nomEff > 0.7f);
+    REQUIRE(nomEff < 1.3f);
+    REQUIRE(nomCount == 1);
 }

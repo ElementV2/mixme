@@ -61,9 +61,6 @@ public:
     /// Gain courant lissé en dB. Nom canonique DSP_SPEC.
     [[nodiscard]] float getCurrentDb() const noexcept { return m_currentDb; }
 
-    /// Alias historique de getCurrentDb() (utilisé par RiderEngine/AutomixEngine).
-    [[nodiscard]] float getCurrentGainDb() const noexcept { return m_currentDb; }
-
     /// Gain courant en facteur linéaire d'AMPLITUDE (dB -> /20).
     [[nodiscard]] float getCurrentGainLinear() const noexcept
     {

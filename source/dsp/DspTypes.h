@@ -31,14 +31,6 @@ namespace mixme::dsp {
 /// garantissant un résultat fini et déterministe sur du silence absolu.
 inline constexpr float kEpsilon = 1e-30f;
 
-/// Nombre max de groupes Automix (groupId 1..8) — utilisé plus tard par
-/// AutomixBus (DSP_SPEC.md §4). Fixé à la compilation : zéro allocation runtime.
-inline constexpr int kMaxGroups = 8;
-
-/// Nombre max de canaux (instances) par groupe Automix. 64 couvre largement un
-/// plateau de broadcast. Fixé à la compilation (DSP_SPEC.md §4).
-inline constexpr int kMaxChannels = 64;
-
 // ── Conversions dB : AMPLITUDE (/20) ─────────────────────────────────────────
 
 /// dB d'amplitude -> facteur linéaire d'amplitude. dbToLin(db) = 10^(db/20).
@@ -72,16 +64,6 @@ inline constexpr int kMaxChannels = 64;
     return 10.0f * std::log10(power + kEpsilon);
 }
 
-// ── Alias rétro-compatibles ──────────────────────────────────────────────────
-// Noms historiques utilisés par les autres unités du DSP core (RiderEngine,
-// AutomixEngine, SpeechGate). Conservés pour ne pas casser ces modules ; les
-// nouveaux noms ci-dessus (DSP_SPEC.md) sont à préférer dans le code neuf.
-
-[[nodiscard]] inline float dbToLinAmplitude(float dB) noexcept   { return dbToLin(dB); }
-[[nodiscard]] inline float linAmplitudeToDb(float linear) noexcept { return linToDb(linear); }
-[[nodiscard]] inline float dbToLinPower(float dB) noexcept       { return dbToPower(dB); }
-[[nodiscard]] inline float linPowerToDb(float power) noexcept    { return powerToDb(power); }
-
 // ── Coefficient un-pôle ──────────────────────────────────────────────────────
 
 /// Coefficient d'un filtre exponentiel à un pôle pour une time constant en ms :
@@ -97,12 +79,6 @@ inline constexpr int kMaxChannels = 64;
     if (timeMs <= 0.0f || sampleRate <= 0.0f)
         return 1.0f;
     return 1.0f - std::exp(-1.0f / (timeMs * 0.001f * sampleRate));
-}
-
-/// Alias historique de onePoleCoef (utilisé par SpeechGate). Préférer onePoleCoef.
-[[nodiscard]] inline float smoothingCoeff(float timeMs, float sampleRate) noexcept
-{
-    return onePoleCoef(timeMs, sampleRate);
 }
 
 } // namespace mixme::dsp

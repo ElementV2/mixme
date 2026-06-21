@@ -10,13 +10,15 @@
 //
 // Contient (de haut en bas, cf. maquette) :
 //   - En-tête : nom CH N + numéro 2 chiffres
-//   - Mini-bloc TRIM : petit slider vertical (chN_trim) + mini vu-mètre automix
+//   - Mini-bloc TRIM : petit slider vertical (chN_trim) + valeur dB trim
 //   - Ligne groupe : pastille a/b/c cyclable (chN_group) + bouton OVR (chN_override)
 //   - Bouton AUTO  (chN_mode : 0=Auto ↔ 1=Man)
 //   - Pan          (knob rotary, chN_pan)
 //   - MUTE         (chN_mute)
 //   - Valeur dB fader (label, mis à jour live)
 //   - Grand fader vertical (chN_fader -60..+10) + vu-mètre niveau entrée
+//     + repère fantôme (GhostMarkerOverlay) = fader + automixGain
+//   - Label AUTOMIX (valeur automixGainDb avec signe, en dB)
 //   - SOLO         (chN_solo)
 //
 // L'éditeur appelle updateMeters(meterDb, automixGainDb) depuis son timerCallback.
@@ -68,6 +70,83 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
 
 private:
+    // ── Overlay repère fantôme (dessiné par-dessus le fader slider) ──────────
+    // Component transparent placé exactement sur les bounds du fader.
+    // Dessine une fine ligne ambre + zone de remplissage entre la poignée et
+    // la position effective (fader + automixGain). N'intercepte pas la souris.
+    class GhostMarkerOverlay : public juce::Component
+    {
+    public:
+        GhostMarkerOverlay() { setInterceptsMouseClicks(false, false); }
+
+        // Appelé depuis updateMeters() ou sliderValueChanged() — message thread.
+        void update(juce::Slider& faderSlider, float automixGainDb, bool autoMode)
+        {
+            m_faderSlider   = &faderSlider;
+            m_automixGainDb = automixGainDb;
+            m_autoMode      = autoMode;
+            repaint();
+        }
+
+        void paint(juce::Graphics& g) override
+        {
+            if (!m_faderSlider || !m_autoMode)
+                return; // en mode Man, pas de repère
+
+            const float faderVal      = (float)m_faderSlider->getValue();
+            const float effectiveDb   = juce::jlimit(-60.0f, 10.0f,
+                                                     faderVal + m_automixGainDb);
+
+            // Position Y du thumb fader (coordonnées du slider)
+            const float thumbY        = (float)m_faderSlider->getPositionOfValue(faderVal);
+            // Position Y du repère effectif
+            const float ghostY        = (float)m_faderSlider->getPositionOfValue(effectiveDb);
+
+            // Convertir en coordonnées locales à cet overlay
+            // (l'overlay est positionné sur les bounds du fader dans la tranche)
+            const auto  faderBounds   = m_faderSlider->getBoundsInParent();
+            const auto  myBounds      = getBoundsInParent();
+            const float offsetX       = (float)(faderBounds.getX() - myBounds.getX());
+            const float offsetY       = (float)(faderBounds.getY() - myBounds.getY());
+
+            const float localThumbY   = thumbY   + offsetY;
+            const float localGhostY   = ghostY   + offsetY;
+            const float localLeft     = offsetX  + 2.0f;
+            const float localRight    = offsetX  + (float)faderBounds.getWidth() - 2.0f;
+
+            // Zone de remplissage entre poignée et repère (automix retire du gain)
+            if (localGhostY > localThumbY + 2.0f)
+            {
+                g.setColour(juce::Colour(0xFFE07A00).withAlpha(0.18f)); // orange translucide
+                g.fillRect(localLeft, localThumbY + 8.0f,
+                           localRight - localLeft,
+                           localGhostY - localThumbY - 8.0f);
+            }
+
+            // Ligne fine du repère fantôme (ambre vif)
+            constexpr float lineH = 2.0f;
+            g.setColour(juce::Colour(0xFFF0A92A)); // kColorAmber
+            g.fillRect(localLeft, localGhostY - lineH * 0.5f,
+                       localRight - localLeft, lineH);
+
+            // Petite flèche/chevron à gauche du repère
+            const float arrowSize = 5.0f;
+            juce::Path arrow;
+            arrow.addTriangle(localLeft - 1.0f, localGhostY - arrowSize,
+                              localLeft - 1.0f, localGhostY + arrowSize,
+                              localLeft + arrowSize, localGhostY);
+            g.setColour(juce::Colour(0xFFF0A92A));
+            g.fillPath(arrow);
+
+            (void)effectiveDb; // valeur utilisée dans les calculs de position
+        }
+
+    private:
+        juce::Slider* m_faderSlider  { nullptr };
+        float         m_automixGainDb { 0.0f };
+        bool          m_autoMode      { true };
+    };
+
     // ── Géométrie interne centralisée (partagée entre resized() et paint()) ──
     // Toutes les positions/tailles en pixels locaux, calculées à partir de
     // getLocalBounds() uniquement.  Jamais de constante en dur hors de cette struct.
@@ -76,13 +155,14 @@ private:
         int w, h, margin;
         int headerH, numLabelX, numLabelW;
         int miniBlockY, miniBlockH;
-        int trimW, trimX, meterW, meterX, gaugeY, gaugeH;
+        int trimW, trimX, gaugeY, gaugeH;   // meterW/meterX supprimés (mini-mètre automix supprimé)
         int grpRowY, grpRowH, ovrBtnX, ovrBtnW;
         int autoY, autoH;
         int panY, panH, knobSize;
         int muteY, muteH;
         int valY, valH;
         int levelY, levelH;
+        int automixLabelY, automixLabelH;   // label AUTOMIX dB sous le vu-mètre
         int faderY, faderH, bigMeterW, bigMeterX, faderW;
         int soloY, soloH;
     };
@@ -117,10 +197,9 @@ private:
     juce::Label m_nameLabel;
     juce::Label m_numLabel;
 
-    // Bloc TRIM + mini vu-mètre automix
+    // Bloc TRIM : slider compact + valeur dB
     juce::Slider m_trimSlider;   // LinearVertical compact
     juce::Label  m_trimValueLabel;
-    // (le mini vu-mètre automix est dessiné dans paint())
 
     // Ligne groupe
     juce::TextButton m_groupBadge;   // cycle None→A→B→C
@@ -144,7 +223,11 @@ private:
     juce::Label m_levelLabel;
 
     // Fader principal
-    juce::Slider m_faderSlider;  // LinearVertical grand
+    juce::Slider         m_faderSlider;      // LinearVertical grand
+    GhostMarkerOverlay   m_ghostOverlay;     // repère fantôme automix (overlay transparent)
+
+    // Label AUTOMIX (valeur automixGainDb avec signe)
+    juce::Label  m_automixLabel;
 
     // Solo
     juce::TextButton m_soloButton;

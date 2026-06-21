@@ -43,17 +43,6 @@ TEST_CASE("GainSmoother: initial state after prepare is 0 dB", "[gain_smoother]"
     REQUIRE_THAT(gs.getCurrentDb(), WithinAbs(0.0f, 1e-6f));
 }
 
-TEST_CASE("GainSmoother: getCurrentDb and getCurrentGainDb are identical", "[gain_smoother]")
-{
-    GainSmoother gs;
-    gs.prepare(GainSmoother::Params{48000.0f, 30.0f, 250.0f});
-
-    // Appliquer quelques pas pour mettre l'etat hors repos.
-    for (int i = 0; i < 100; ++i)
-        (void) gs.processSample(6.0f);
-
-    REQUIRE(gs.getCurrentDb() == gs.getCurrentGainDb());
-}
 
 TEST_CASE("GainSmoother: reset sets currentDb to initialDb", "[gain_smoother]")
 {

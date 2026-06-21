@@ -14,12 +14,14 @@ Maintenir un build CMake propre, mono-format (VST3), multi-plateforme.
 ## Exigences
 - JUCE récupéré via `FetchContent` (ou submodule git) — version 7+.
 - Cible principale via `juce_add_plugin(...)` avec :
-  - `FORMATS VST3` uniquement.
+  - `FORMATS VST3 Standalone` (la **distribution reste VST3 only** ; le Standalone n'est
+    qu'une preview UI de dev — fenêtre qui reste ouverte, non distribuée).
   - catégorie VST3 `Fx|Dynamics`, codes manufacturer/plugin (4 char) uniques et STABLES
-    (ne pas régénérer entre versions, sinon les sessions perdent l'instance).
+    (`Mxme`/`Mxc1` — ne pas régénérer entre versions, sinon les sessions perdent l'instance).
   - nom du produit `MixMe`, `IS_SYNTH FALSE`, `NEEDS_MIDI_INPUT FALSE`,
     `COPY_PLUGIN_AFTER_BUILD TRUE` (pour test rapide dans Reaper).
-  - bus sidechain déclaré côté code (voir juce-plugin-engineer), pas dans le CMake.
+  - bus multi-canal déclaré côté code (voir juce-plugin-engineer) : entrée/sortie
+    « Channels » (1..64) + sortie « Master » stéréo optionnelle. PAS de sidechain.
 - Cible de tests (`tests/`) liée **au DSP core uniquement**, sans dépendance à JUCE hôte
   ni au wrapper plugin, exécutable via `ctest`.
 - Build Debug et Release qui passent sur Windows (MSVC) et macOS.

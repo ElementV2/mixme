@@ -1,9 +1,10 @@
 # CLAUDE.md — MixMe
 
-Plugin audio temps réel d'**auto-mixage de volume** au format **VST3** (cible unique),
-développé avec **JUCE 7+** et **CMake**. Deux moteurs DSP dans un seul plugin : un mode
-« Rider » (riding de volume sur une piste) et un mode « Automix »
-(gain-sharing multi-canaux, mixage automatique à gain partagé).
+**Console d'automixage multi-canal** temps réel au format **VST3** (cible unique),
+développée avec **JUCE 7+** et **CMake**. UN seul plugin traite jusqu'à **64 voies** dans la
+même instance : **gain-sharing synchrone** par groupes (a/b/c), **EQ pro 6 étages**,
+**gate + compresseur** et **voice de-noise STFT**, par canal. Tout le traitement multi-canal
+vit dans un seul `processBlock` (moteur `ConsoleEngine`).
 
 > Format VST3 only par choix : pas de SDK AAX, pas de compte développeur Avid, pas de iLok,
 > pas de signature PACE. Pour utiliser MixMe dans Pro Tools (qui ne charge pas de VST), on
@@ -13,25 +14,23 @@ développé avec **JUCE 7+** et **CMake**. Deux moteurs DSP dans un seul plugin 
 > conventions, les commandes de build et les contraintes non négociables. Lis aussi
 > `docs/ARCHITECTURE.md` et `docs/DSP_SPEC.md` avant toute tâche DSP ou structurelle.
 
-> ## ⚠️ IMPORTANT — DEUX PLUGINS, ET LE FOCUS ACTUEL = LA CONSOLE
-> Ce repo contient **deux** plugins qui partagent le DSP core :
-> 1. **MixMe** (cible `MixMe`) — le plugin d'origine **1 instance = 1 piste** décrit dans
->    le reste de ce fichier (Rider + Automix). Validé, NE PAS CASSER.
-> 2. **MixMeConsole** (cible `MixMeConsole`) — **NOUVEAU**, une **console d'automixage
->    multi-canal (jusqu'à 64 voies)** + **EQ pro 6 étages** + analyseur de spectre + **gate +
->    compresseur** + **voice de-noise STFT** par canal.
->    **C'est le développement en cours.** Sources : `source/console/` et `source/dsp/ConsoleEngine`.
+> ## ⚠️ IMPORTANT — UN SEUL PLUGIN : LA CONSOLE
+> Ce repo contient **un seul** plugin, **MixMe** (cible CMake `MixMe`) : la **console
+> d'automixage multi-canal** (jusqu'à 64 voies) + EQ pro 6 étages + gate/comp + voice de-noise
+> STFT par canal. Sources : `source/dsp/` (DSP core) + `source/console/` (plugin + UI).
 >
-> 👉 **AVANT toute tâche sur la console, LIS `docs/CONSOLE.md`** : il décrit l'architecture
-> complète (`ConsoleEngine` synchrone, EQ 6 étages, gate/comp, voice de-noise, params ~2956, UI,
-> build, état d'avancement et ce qui reste à faire). Les §2/§5/§6 ci-dessous décrivent le plugin
-> MixMe d'origine, PAS la console.
+> Un ancien plugin single-canal (1 instance = 1 piste, modes Rider + Automix inter-instances
+> via `AutomixBus`) a existé puis a été **supprimé** ; il n'en reste aucune trace dans le code.
+>
+> 👉 **AVANT toute tâche, LIS `docs/CONSOLE.md`** : il décrit l'architecture complète
+> (`ConsoleEngine` synchrone, EQ 6 étages, gate/comp, voice de-noise, params, UI, build, état
+> d'avancement et ce qui reste à faire). Les §2/§5/§6 ci-dessous résument l'essentiel.
 >
 > ## ⚠️ RÈGLE IP (NON NÉGOCIABLE)
 > Jamais de noms de marques/produits tiers dans le code/tests/docs/UI : **Dugan, Dan Dugan,
 > Dugan Speech, Waves, Vocal Rider** sont INTERDITS (déjà purgés). Utiliser des termes
 > génériques (gain-sharing, mixage automatique à gain partagé, volume riding). Notre produit
-> = MixMe / MixMeConsole. (`SpeechGate` = générique, conservé.)
+> = MixMe.
 
 ---
 
@@ -68,43 +67,45 @@ semble plus simple en les ignorant.
 ## 2. Architecture en une page
 
 ```
-                ┌─────────────────────────────────────────┐
-                │  PluginProcessor (JUCE AudioProcessor)    │
-                │  - APVTS (paramètres + automation)        │
-                │  - layout de bus (main + sidechain)       │
-                │  - processBlock() : route vers le moteur  │
-                └───────────────┬───────────────────────────┘
-                                │
-              ┌─────────────────┴──────────────────┐
-              ▼                                    ▼
-   ┌────────────────────┐               ┌────────────────────────┐
-   │  RiderEngine        │               │  AutomixEngine          │
-   │  (1 piste)          │               │  (gain-sharing)         │
-   │  - LevelDetector    │               │  - LevelDetector        │
-   │  - SpeechGate       │               │  - lit/écrit AutomixBus │
-   │  - target → gain    │               │  - gi = Li − Σ (en dB)  │
-   │  - GainSmoother      │               │  - GainSmoother         │
-   └─────────┬───────────┘               └───────────┬─────────────┘
-             │                                        │
-             ▼                                        ▼
-        ┌─────────────────────────────────────────────────┐
-        │  DSP CORE (C++ pur, host-agnostic, testable)      │
-        │  LevelDetector · GainSmoother · SpeechGate ·      │
-        │  AutomixBus (registre inter-instances lock-free)  │
-        └───────────────────────────────────────────────────┘
+        ┌────────────────────────────────────────────────────────┐
+        │  ConsoleAudioProcessor (JUCE AudioProcessor)            │
+        │  - APVTS (~3021 params : 13 globaux + 47/canal × 64)    │
+        │  - bus : Channels in (1..64) → Channels out (même cpt)  │
+        │  - sortie MIX (déf) : somme stéréo automixée sur 1/2 ;  │
+        │    STEMS : par-voie in-place (N→N). PAS de bus master.  │
+        │  - processBlock() : pousse les params, appelle le moteur│
+        │  - mirrors atomiques + FIFO spectre lock-free → UI      │
+        └───────────────────────────┬────────────────────────────┘
+                                     │  channelData[ch] (in/out in-place)
+                                     │  + scratch MIX stéréo (mixL/mixR)
+                                     ▼
+        ┌────────────────────────────────────────────────────────┐
+        │  ConsoleEngine  (multi-canal synchrone, MÊME bloc)      │
+        │  Par voie : trim → EQ(6 étages) → de-noise → gate → comp│
+        │             → détection automix → fader → pan → master  │
+        │  Gain-sharing par groupe a/b/c calculé EXACT dans le    │
+        │  bloc (Σ wp, NOM limiting, override) — pas d'atomics.    │
+        │  Écrit aussi le MIX stéréo panné (scratch) → mètre +    │
+        │  sorties 1/2 en mode MIX.                                │
+        └───────────────────────────┬────────────────────────────┘
+                                     ▼
+        ┌────────────────────────────────────────────────────────┐
+        │  DSP CORE (C++ pur, host-agnostic, testable headless)   │
+        │  LevelDetector · GainSmoother · Biquad · ChannelDynamics│
+        │  · VoiceDenoiser (Fft) · DspTypes                       │
+        └────────────────────────────────────────────────────────┘
 ```
 
-Le **DSP core** ne dépend PAS de JUCE (sauf éventuellement `juce_dsp` pour les maths) et
-est couvert par des tests unitaires headless. La couche plugin (Processor/Editor) est la
-seule à connaître JUCE et l'hôte.
+Le **DSP core** ne dépend PAS de JUCE (sauf `juce_dsp` pour les maths) et est couvert par
+des tests unitaires headless. La couche plugin/UI (`source/console/`) est la seule à
+connaître JUCE et l'hôte.
 
-Note Automix : la communication inter-instances passe par `AutomixBus`, **interne au
-plugin**, pas par l'hôte. Donc le gain-sharing fonctionne identiquement que MixMe tourne en
-VST3 natif (Reaper, vMix...) ou hébergé dans un wrapper dans Pro Tools. Seule condition :
-chaque micro sur une instance MixMe distincte, même `groupId`.
+Point clé : **toutes les voies sont traitées dans le même `processBlock`, sur le même
+thread**. La somme par groupe du gain-sharing est donc calculée **synchrone et exacte dans
+le bloc courant** — pas de bus inter-instances, pas d'atomics, pas de retard d'un bloc.
 
-Détail complet dans `docs/ARCHITECTURE.md`. Spécification des algorithmes dans
-`docs/DSP_SPEC.md`.
+Détail complet dans `docs/ARCHITECTURE.md` et `docs/CONSOLE.md`. Spécification des
+algorithmes dans `docs/DSP_SPEC.md`.
 
 ---
 
@@ -150,8 +151,8 @@ pluginval --validate build/.../MixMe.vst3 --strictness-level 10
   cohérent avec le fichier en cours.
 - Un type = un fichier `.h`/`.cpp` (sauf petits helpers).
 - Paramètres exposés via **`AudioProcessorValueTreeState` (APVTS)** uniquement. Tout
-  paramètre automatisable (notamment le gain « Rider Fader ») passe par l'APVTS pour que
-  l'hôte puisse l'écrire/lire en automation.
+  paramètre automatisable (faders, EQ, gate/comp, de-noise, masters de groupe) passe par
+  l'APVTS pour que l'hôte puisse l'écrire/lire en automation.
 - Unités explicites dans les noms : `gainDb`, `levelLinear`, `attackMs`, `thresholdDbFS`.
 - Commentaires en français OK, mais le code (identifiants) en anglais.
 - Pas de magie : toute constante DSP (time constants, defaults) est nommée et commentée
@@ -161,39 +162,44 @@ pluginval --validate build/.../MixMe.vst3 --strictness-level 10
 
 ## 5. Paramètres du plugin (référence rapide)
 
-Voir `docs/DSP_SPEC.md` pour les plages exactes et le comportement. Résumé :
+~3021 paramètres APVTS = **13 globaux + 47 par canal × 64**. Détail exhaustif (IDs, plages,
+défauts) dans `docs/CONSOLE.md §5`. Résumé des familles :
 
-| Paramètre        | Mode      | Plage           | Défaut   | Rôle |
-|------------------|-----------|-----------------|----------|------|
-| `mode`           | global    | Rider / Automix | Rider    | sélecteur de moteur |
-| `target`         | Rider     | -42..0 dBFS     | -21      | niveau cible |
-| `riderGain`      | Rider     | -12..+12 dB     | 0        | gain appliqué (AUTOMATISABLE) |
-| `sensitivity`    | Rider     | -12..+12 dB     | 0        | seuil de détection voix vs bruit |
-| `attackMs`       | both      | 1..300 ms       | ~30      | vitesse de montée du fader |
-| `releaseMs`      | both      | 50..2000 ms     | ~250     | vitesse de descente |
-| `rangeMin`       | Rider     | -12..0 dB       | -12      | atténuation max |
-| `rangeMax`       | Rider     | 0..+12 dB       | +12      | gain max |
-| `idleDb`         | Rider     | -12..+12 dB     | 0        | repos quand pas de voix |
-| `musicSens`      | Rider     | 0..100 %        | 0        | réaction au niveau du sidechain musique |
-| `groupId`        | Automix   | 1..8            | 1        | groupe d'automix partagé |
-| `weightDb`       | Automix   | -15..+15 db     | 0        | poids relatif du canal |
-| `nomLimit`       | Automix   | 1..N            | auto     | nb de micros « ouverts » avant limitation de gain |
-| `bypass`         | global    | on/off          | off      | bypass propre (latency-compensated) |
+| Famille            | Portée   | Exemples / plages                                         |
+|--------------------|----------|-----------------------------------------------------------|
+| Globaux (13)       | global   | `masterGain`, `masterMute`, `mixOut` (sortie MIX 1/2 vs STEMS, déf MIX), `automixOn`, `attackMs`, `releaseMs`, `groupMuteA/B/C`, `groupOverrideA/B/C`, `dnEnable` (moteur de-noise global → latence) |
+| Mix par canal (9)  | canal    | `trim`, `mode` (Auto/Man/Mute), `group` (None/A/B/C), `weight` (-15..+15 dB), `override`, `fader`, `pan`, `mute`, `solo` |
+| EQ par canal (19)  | canal    | `eqOn`, HPF freq+slope (Off/12/24), LF/LMF/HMF/HF freq+gain+Q (+shelf LF/HF), LPF freq+slope |
+| Gate par canal (7) | canal    | `gateOn`, `gateThresh`, `gateRange`, `gateRatio`, `gateAttack`, `gateHold`, `gateRelease` |
+| Comp par canal (7) | canal    | `compOn`, `compThresh`, `compRatio`, `compAttack`, `compRelease`, `compKnee`, `compMakeup` |
+| De-noise canal (5) | canal    | `dnOn`, `dnThreshold`, `dnReduction`, `dnSmoothing`, `dnStereoLink` (appaire avec la voie suivante, masque commun) |
 
-`riderGain` est le seul paramètre que le moteur **écrit lui-même** (le plugin bouge son
-propre fader, l'hôte enregistre l'automation). En mode Read, le moteur respecte
-l'automation lue.
+Le moteur **écrit lui-même** le gain d'automix lissé par voie (le plugin bouge ses faders
+d'automix), publié vers l'UI via des mirrors atomiques ; ce n'est pas un paramètre
+automatisable de l'hôte (l'automix est calculé en interne, pas écrit dans l'APVTS).
 
 ---
 
 ## 6. Layout des bus
 
-- **Main** : mono ou stéréo in → même out.
-- **Sidechain** (entrée auxiliaire) :
-  - Mode Rider : la musique (submix instrumental) pour `musicSens`.
-  - Mode Automix : non utilisé (chaque instance traite son propre micro).
-- Déclarer le sidechain via `BusesProperties().withInput("Sidechain", mono/stéréo, false)`
-  et vérifier `isBusesLayoutSupported()` (mono→mono, stéréo→stéréo, + sidechain optionnel).
+- **Entrée « Channels »** : 1..64 voies (chaque voie = un signal mono à automixer).
+- **Sortie « Channels »** : autant de voies que l'entrée. **Pas de bus master séparé** : le
+  bus de sortie est le même que l'entrée (même compte). Deux modes pilotés par le paramètre
+  global `mixOut` :
+  - **MIX (défaut, `mixOut == true`)** : le plugin **somme lui-même** toutes les voies en un
+    **mix stéréo automixé (panné)** et l'écrit sur les **sorties 1/2** ; les autres sorties
+    sont mises à zéro. → on route 1/2 → master dans n'importe quel hôte (Pro Tools, REAPER,
+    Cubase). Trivial.
+  - **STEMS (`mixOut == false`)** : sorties **par-voie en place** (N entrées → N sorties),
+    pour récupérer les pistes séparées ; c'est alors l'hôte qui somme.
+- Le gain/mute **MASTER** (fader MASTER de l'UI, `masterGain`/`masterMute`) s'applique aux
+  sorties par-voie (donc au mix). Le vu-mètre master est un niveau de référence calculé en
+  interne (scratch), toujours actif.
+- Note cross-host : le parent/master send de REAPER n'envoie nativement que les canaux 1/2
+  (pas de downmix multicanal) → le **mode MIX** est la façon propre d'obtenir le mix partout ;
+  en STEMS il faut que l'hôte somme (ex. plugin de downmix).
+- `isBusesLayoutSupported()` : `mainIn == mainOut` (compte ∈ [1, 64]). Pas de sidechain,
+  pas de bus master.
 
 ---
 
@@ -220,8 +226,9 @@ l'automation lue.
 ## 9. Usage dans Pro Tools (hors scope du code)
 Pro Tools ne charge pas de VST. Pour y utiliser MixMe, le charger dans un plugin-hôte AAX
 tiers : Blue Cat PatchWork, DDMF Metaplugin, ou Plugin Buddy (gratuit). Avid interdit les
-« wrappers » directs mais autorise les hôtes AAX qui chargent des VST. Le mode Automix
-fonctionne dans ce cas car `AutomixBus` est interne au plugin (indépendant de l'hôte).
+« wrappers » directs mais autorise les hôtes AAX qui chargent des VST. L'automix fonctionne
+dans ce cas sans condition : toute la console (toutes les voies + le gain-sharing par groupe)
+vit dans une seule instance, indépendamment de l'hôte.
 
 ## 10. Licence
 JUCE en GPLv3 par défaut. Pour une distribution propriétaire fermée, licence JUCE

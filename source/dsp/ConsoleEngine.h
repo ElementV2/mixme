@@ -14,19 +14,20 @@
 // ConsoleEngine — console d'automixage MULTI-CANAL synchrone (jusqu'à 64 voies
 // dans UNE seule instance de plugin). Nouvelle direction « console » (PHASE 1).
 //
-// ── Différence fondamentale avec AutomixEngine ───────────────────────────────
+// ── Différence avec l'ancienne approche single-canal (supprimée) ─────────────
 //
-//   AutomixEngine : UNE instance = UN micro. Les instances vivent sur des
-//   threads/processBlock SÉPARÉS, donc le partage de la somme du groupe transite
-//   par AutomixBus (lock-free, std::atomic, AVEC un bloc de retard volontaire).
+//   Approche historique (1 instance = 1 micro, retirée du projet) : chaque micro
+//   vivait sur un processBlock SÉPARÉ, donc le partage de la somme du groupe devait
+//   transiter par un bus inter-instances lock-free (std::atomic, AVEC un bloc de
+//   retard volontaire).
 //
 //   ConsoleEngine : TOUTES les voies sont traitées dans le MÊME processBlock, sur
 //   le MÊME thread. La somme par groupe est donc calculée DIRECTEMENT et
-//   EXACTEMENT dans le bloc courant : AUCUN std::atomic, AUCUN AutomixBus, AUCUN
-//   retard d'un bloc. C'est plus simple ET plus précis (numérateur et
+//   EXACTEMENT dans le bloc courant : AUCUN std::atomic, AUCUN bus inter-instances,
+//   AUCUN retard d'un bloc. C'est plus simple ET plus précis (numérateur et
 //   dénominateur du gain-sharing proviennent du même instant exact).
 //
-// ── Conventions de gain-sharing (IDENTIQUES à AutomixEngine, DSP_SPEC §4) ─────
+// ── Conventions de gain-sharing (gain partagé, DSP_SPEC §4) ──────────────────
 //
 //   Pour chaque canal i en mode Auto du groupe g :
 //     channelPower = dbToPower(levelDb_i)          (enveloppe LevelDetector, /10)
@@ -385,6 +386,13 @@ private:
         // États internes / lecture.
         float automixGainDb { 0.0f };          ///< gain automix lissé courant (dB)
         float meterLevelDb  { -300.0f };       ///< niveau mètre post-traitement (dB)
+
+        // Marqueur RUNTIME (recalculé chaque bloc) : true si cette voie est la
+        // PARTENAIRE (ch+1) d'une paire stéréo liée. Une partenaire NE compte PAS
+        // comme une voix séparée dans l'automix : elle ne contribue ni aux sommes
+        // du groupe, ni au NOM, ni à overrideSum (seul le MAÎTRE représente la
+        // paire) et reçoit le gain automix lissé du maître (image stéréo préservée).
+        bool linkedPartner { false };
 
         // Travail intra-bloc (rempli en début de processBlock, borné, pas d'alloc).
         float weightedPower { 0.0f };          ///< wp_i du bloc courant (puissance)

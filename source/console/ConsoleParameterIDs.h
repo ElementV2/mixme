@@ -3,7 +3,7 @@
 #include <juce_core/juce_core.h>
 
 // =============================================================================
-// ConsoleParameterIDs.h — identifiants APVTS centralisés pour MixMeConsole
+// ConsoleParameterIDs.h — identifiants APVTS centralisés pour MixMe
 // (PHASE 2, console multi-canal jusqu'à 64 voies dans UNE instance).
 //
 // NE JAMAIS utiliser de string littérale de paramètre ailleurs : tout accès à un
@@ -119,6 +119,12 @@ inline constexpr const char* kMasterMute = "masterMute"; // Bool
 inline constexpr const char* kAutomixOn  = "automixOn";  // Bool (master automix)
 inline constexpr const char* kAttackMs   = "attackMs";   // Float 1..300 ms
 inline constexpr const char* kReleaseMs  = "releaseMs";  // Float 50..2000 ms
+
+// ── MODE DE SORTIE MIX / STEMS ───────────────────────────────────────────────
+// true (déf) = MIX : le plugin somme lui-même et sort son MIX STÉRÉO AUTOMIXÉ sur
+//   les canaux de sortie 1/2 (le reste en silence) -> routing trivial (1/2 -> master).
+// false = STEMS : comportement par-voie en place (N entrées -> N sorties).
+inline constexpr const char* kMixOut = "mixOut"; // Bool déf true (mode MIX)
 
 // ── Masters de groupe (PHASE 4a) ─────────────────────────────────────────────
 // Mute + Override globaux par groupe d'automix (g ∈ {0=A, 1=B, 2=C}). Poussés au

@@ -430,6 +430,32 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
             recomputeEq(eq);
     }
 
+    // ── Étape 0ter : appairage stéréo lié (voiceLink) ────────────────────────
+    //   Recalcule le marqueur runtime `linkedPartner` pour TOUT le bloc. Une PAIRE
+    //   stéréo liée (maître = voie en voiceLink avec c+1 existant ; partenaire = c+1)
+    //   se comporte comme UNE SEULE voix d'automix : la partenaire est marquée pour
+    //   être EXCLUE des sommes/NOM/override et recevoir le gain du maître (gain
+    //   identique L/R -> image stéréo préservée, plus de wobble). Appairage glouton
+    //   gauche->droite (c += 2) : une voie déjà partenaire ne redevient pas maître.
+    for (int c = 0; c < nCh; ++c)
+        m_channels[static_cast<size_t>(c)].linkedPartner = false;
+    {
+        int c = 0;
+        while (c < nCh)
+        {
+            const Channel& ch = m_channels[static_cast<size_t>(c)];
+            if (ch.voiceLink && (c + 1 < nCh))
+            {
+                m_channels[static_cast<size_t>(c + 1)].linkedPartner = true;
+                c += 2;
+            }
+            else
+            {
+                c += 1;
+            }
+        }
+    }
+
     // ── Étape 1 : trim + EQ -> denoise -> gate/comp -> détection, par voie ─────
     // Découpée en 3 passes pour permettre le denoise STÉRÉO LIÉ (qui a besoin des
     // deux canaux d'une paire en même temps) :
@@ -522,8 +548,13 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
                     lvlL = ch.levelDetector.processSample(L[i]);
                     lvlR = chR.levelDetector.processSample(R[i]);
                 }
-                ch.weightedPower  = dbToPower(lvlL) * dbToPower(ch.weightDb);
-                chR.weightedPower = dbToPower(lvlR) * dbToPower(chR.weightDb);
+                // Une PAIRE liée = UNE voix d'automix : le MAÎTRE porte l'énergie
+                // COMBINÉE L+R (somme des puissances), pondérée par son weightDb.
+                // La PARTENAIRE ne contribue PAS séparément (wp = 0) -> elle est
+                // exclue des sommes/NOM/override (cf. Étape 2/3 et 4).
+                const float masterCombinedPower = dbToPower(lvlL) + dbToPower(lvlR);
+                ch.weightedPower  = masterCombinedPower * dbToPower(ch.weightDb);
+                chR.weightedPower = 0.0f;
                 c += 2;
             }
             else
@@ -550,9 +581,12 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     {
         const Channel& ch = m_channels[static_cast<size_t>(c)];
         // Seuls les canaux Auto d'un groupe valide contribuent (Man/Mute exclus,
-        // group == kNoGroup exclu) : exactement la règle d'AutomixEngine.
+        // group == kNoGroup exclu) : règle standard du gain-sharing.
         if (ch.mode != ChannelMode::Auto) continue;
         if (ch.group < 0 || ch.group >= kNumGroups) continue;
+        // Partenaire d'une paire stéréo liée : exclue des sommes/NOM/override (son
+        // énergie a déjà été combinée dans le MAÎTRE, qui représente la paire).
+        if (ch.linkedPartner) continue;
         // Group MUTE : un canal d'un groupe muté est exclu des sommes, exactement
         // comme un canal muté (il ne vole pas de gain aux autres). PHASE 4a.
         if (m_groupMute[static_cast<size_t>(ch.group)]) continue;
@@ -579,6 +613,17 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
 
         float targetGainDb;
 
+        if (ch.linkedPartner)
+        {
+            // Partenaire d'une paire liée : MÊME gain automix cible que le MAÎTRE
+            // (la voie précédente, appairage glouton c-1). Gain partagé identique
+            // L/R -> image stéréo préservée. Le maître a été calculé juste avant.
+            targetGainDb = (c > 0) ? m_channels[static_cast<size_t>(c - 1)].automixGainDb
+                                   : 0.0f;
+            ch.automixGainDb = targetGainDb;
+            continue;
+        }
+
         if (ch.mode == ChannelMode::Mute)
         {
             // Mute : silence ; gain rapporté au plancher (sortie forcée à 0 plus bas).
@@ -591,8 +636,8 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         }
         else
         {
-            // Auto dans un groupe : gain-sharing + override, EXACTEMENT comme
-            // AutomixEngine, mais avec les sommes exactes du bloc courant.
+            // Auto dans un groupe : gain-sharing + override, avec les sommes
+            // exactes calculées sur le bloc courant.
             const GroupSums& gs = m_groupSums[static_cast<size_t>(ch.group)];
 
             const float totalSum    = std::max(gs.total,       kEpsilon);
@@ -642,33 +687,98 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     for (int g = 0; g < kNumGroups; ++g)
         if (m_groupOverride[static_cast<size_t>(g)]) { anyGroupOverride = true; break; }
 
-    for (int c = 0; c < nCh; ++c)
+    // Calcule le facteur de canal (fader×mute×solo×groupOverride) et le pan
+    // equal-power d'une voie. Sans état, RT-safe (capture par référence, aucune
+    // alloc). Factorisé pour être réutilisé par la branche mono ET la branche paire.
+    auto computeChanFactor = [&](const Channel& ch) noexcept -> float
     {
-        Channel& ch = m_channels[static_cast<size_t>(c)];
-        float* data = channelData[c];
-
-        const float targetGainDb = ch.automixGainDb;       // cible figée du bloc
         const float faderLin = dbToLin(ch.faderDb);        // amplitude /20
-
         const bool groupValid = (ch.group >= 0 && ch.group < kNumGroups);
-        // muteFactor : 0 si voie en mode Mute OU mute booléen OU groupe muté.
         const bool groupMuted = groupValid && m_groupMute[static_cast<size_t>(ch.group)];
         const float muteFactor = (ch.mode == ChannelMode::Mute || ch.mute || groupMuted)
                                      ? 0.0f : 1.0f;
-        // soloFactor : si un solo est actif, seules les voies solo passent.
         const float soloFactor = (anySolo && !ch.solo) ? 0.0f : 1.0f;
-        // groupOverrideFactor (PHASE 4a) : si un group override est actif, seules
-        // les voies d'un groupe override-actif passent ; les autres sont duckées à 0.
         const bool inOverrideGroup = groupValid && m_groupOverride[static_cast<size_t>(ch.group)];
         const float groupOverrideFactor = (anyGroupOverride && !inOverrideGroup) ? 0.0f : 1.0f;
-        const float chanFactor = faderLin * muteFactor * soloFactor * groupOverrideFactor;
-
+        return faderLin * muteFactor * soloFactor * groupOverrideFactor;
+    };
+    auto computePan = [](const Channel& ch, float& panL, float& panR) noexcept
+    {
         // Pan equal-power : gL = cos(theta), gR = sin(theta), theta dans [0, pi/2]
-        // pour pan dans [-1, +1]. Centre (pan=0) -> gL = gR = cos(pi/4) ≈ 0.707
-        // (-3 dB par côté) : loi de panoramique à puissance constante.
+        // pour pan dans [-1, +1]. Centre (pan=0) -> gL = gR ≈ 0.707 (-3 dB par côté).
         const float theta = (ch.pan + 1.0f) * 0.25f * 3.14159265358979323846f;
-        const float panL = std::cos(theta);
-        const float panR = std::sin(theta);
+        panL = std::cos(theta);
+        panR = std::sin(theta);
+    };
+
+    int c = 0;
+    while (c < nCh)
+    {
+        Channel& ch = m_channels[static_cast<size_t>(c)];
+        const bool link = ch.voiceLink && (c + 1 < nCh);
+
+        if (link)
+        {
+            // ── PAIRE STÉRÉO LIÉE : gain automix lissé IDENTIQUE sur L et R ────
+            // UN SEUL GainSmoother (celui du MAÎTRE) avance pour la paire ; la
+            // partenaire NE fait PAS avancer le sien (sinon dérive L/R). Le même
+            // gDb par échantillon est appliqué aux deux voies -> image préservée,
+            // plus de wobble. Pan dur (maître L, partenaire R) + fader/mute/solo
+            // propres à chaque voie, accumulés dans le master.
+            Channel& chR = m_channels[static_cast<size_t>(c + 1)];
+            float* dL = channelData[c];
+            float* dR = channelData[c + 1];
+
+            const float targetGainDb = ch.automixGainDb;   // = chR.automixGainDb (Étape 4)
+
+            const float chanFactorL = computeChanFactor(ch);
+            const float chanFactorR = computeChanFactor(chR);
+            float panLl, panLr; computePan(ch,  panLl, panLr);
+            float panRl, panRr; computePan(chR, panRl, panRr);
+
+            double sumSqL = 0.0;
+            double sumSqR = 0.0;
+            bool badL = false;
+            bool badR = false;
+
+            for (int i = 0; i < nS; ++i)
+            {
+                // UN SEUL lissage de gain pour la paire (smoother du maître).
+                const float gLin = dbToLin(ch.gainSmoother.processSample(targetGainDb));
+
+                float preL = dL[i] * gLin * chanFactorL;
+                float outL = preL * masterFactor;
+                if (!std::isfinite(outL)) { outL = 0.0f; preL = 0.0f; badL = true; }
+                dL[i] = outL;
+
+                float preR = dR[i] * gLin * chanFactorR;
+                float outR = preR * masterFactor;
+                if (!std::isfinite(outR)) { outR = 0.0f; preR = 0.0f; badR = true; }
+                dR[i] = outR;
+
+                sumSqL += static_cast<double>(preL) * static_cast<double>(preL);
+                sumSqR += static_cast<double>(preR) * static_cast<double>(preR);
+
+                mL[i] += outL * panLl + outR * panRl;
+                mR[i] += outL * panLr + outR * panRr;
+            }
+
+            if (badL) resetChannelState(ch);
+            if (badR) resetChannelState(chR);
+
+            ch.meterLevelDb  = powerToDb(static_cast<float>(sumSqL / static_cast<double>(nS)));
+            chR.meterLevelDb = powerToDb(static_cast<float>(sumSqR / static_cast<double>(nS)));
+
+            c += 2;
+            continue;
+        }
+
+        // ── Voie MONO (non liée) : comportement strictement identique à avant ──
+        float* data = channelData[c];
+
+        const float targetGainDb = ch.automixGainDb;       // cible figée du bloc
+        const float chanFactor = computeChanFactor(ch);
+        float panL, panR; computePan(ch, panL, panR);
 
         // Mètre de la voie : puissance moyenne du signal de SORTIE de la voie
         // (post gain automix lissé, post fader/mute/solo) sur le bloc.
@@ -706,6 +816,8 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
 
         const float chanPower = static_cast<float>(chanSumSq / static_cast<double>(nS));
         ch.meterLevelDb = powerToDb(chanPower);
+
+        c += 1;
     }
 
     // ── Mètre MASTER (post-master) : le master est DÉJÀ appliqué dans mL/mR via

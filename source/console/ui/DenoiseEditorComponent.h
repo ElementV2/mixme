@@ -59,12 +59,10 @@ private:
     int          m_channelIndex { 0 };
     juce::String m_channelName  { "CH 1" };
 
-    juce::TextButton m_enableBtn;   // GLOBAL (latence)
-    juce::TextButton m_onBtn;       // par voie
+    juce::TextButton m_onBtn;       // par voie (active aussi dnEnable global)
     std::array<juce::Slider, kNumKnobs> m_knobs;
     std::array<juce::Label,  kNumKnobs> m_labels;
 
-    std::unique_ptr<ButtonAttach> m_enableAttach;   // global (créé une fois)
     std::unique_ptr<ButtonAttach> m_onAttach;
     std::array<std::unique_ptr<SliderAttach>, kNumKnobs> m_knobAttach;
 
