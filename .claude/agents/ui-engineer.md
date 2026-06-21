@@ -54,5 +54,4 @@ Implémenter `source/console/ui/` :
 - Vérifier qu'ouvrir/fermer/réouvrir l'éditeur ne fuit pas et reconnecte bien les attachments
   (notamment le rebind des tranches au changement de layer).
 - Prévisualiser dans le Standalone DEV (`build/MixMe_artefacts/Debug/Standalone/MixMe.exe`).
-  ⚠️ tuer le process AVANT de rebuild (Windows verrouille le .exe ouvert). Réf. design :
-  `design/mixme-console.html`.
+  ⚠️ tuer le process AVANT de rebuild (Windows verrouille le .exe ouvert).

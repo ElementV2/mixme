@@ -346,9 +346,6 @@ spectre. Mirrors : `getChMeterDb(ch)`, `getChAutomixGainDb(ch)`, `getNomCount(g)
   - **LAYERS** (CH 1-16 / 17-32 / 33-48 / 49-64 — switch de banque).
   (Avant : master en colonne séparée + panneau droit séparé ; fusionnés en une seule colonne.)
 
-Maquette de design de référence (HTML interactif, à jour de l'intention) :
-`design/mixme-console.html` (à ouvrir dans un navigateur).
-
 ---
 
 ## 7. Build / test / preview
