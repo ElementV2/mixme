@@ -31,37 +31,63 @@ namespace mixme::dsp {
 /// garantissant un résultat fini et déterministe sur du silence absolu.
 inline constexpr float kEpsilon = 1e-30f;
 
+// ── Constantes de conversion dB <-> base-2 (P2.2 : exp2/log2 plus rapides) ───
+//
+// Les conversions ci-dessous utilisent exp2/log2 au lieu de pow(10,·)/log10(·)
+// pour la performance (exp2/log2 sont généralement plus rapides que les bases
+// arbitraires dans la libm), tout en restant MATHÉMATIQUEMENT EXACTES (ce ne
+// sont PAS des approximations) grâce aux identités de changement de base :
+//
+//   10^y      = 2^(y·log2(10))           ->   exp2(y·log2(10))
+//   log10(x)  = log2(x) / log2(10)
+//
+// avec log2(10) = 3.321928094887362347870319429... (≈ ln10/ln2). On pré-calcule
+// les facteurs composés pour éviter une multiplication superflue par échantillon.
+//
+//   dbToLin   : 10^(dB/20) = exp2(dB · log2(10)/20)   ; log2(10)/20 = 0.166096...
+//   dbToPower : 10^(dB/10) = exp2(dB · log2(10)/10)   ; log2(10)/10 = 0.332192...
+//   linToDb   : 20·log10(x) = (20/log2(10)) · log2(x) ; 20/log2(10) = 6.020599...
+//   powerToDb : 10·log10(p) = (10/log2(10)) · log2(p) ; 10/log2(10) = 3.010299...
+//
+inline constexpr float kLog2_10_over20 = 0.16609640474436813f; ///< log2(10)/20
+inline constexpr float kLog2_10_over10 = 0.33219280948873623f; ///< log2(10)/10
+inline constexpr float k20_over_log2_10 = 6.020599913279624f;  ///< 20/log2(10)
+inline constexpr float k10_over_log2_10 = 3.010299956639812f;  ///< 10/log2(10)
+
 // ── Conversions dB : AMPLITUDE (/20) ─────────────────────────────────────────
 
 /// dB d'amplitude -> facteur linéaire d'amplitude. dbToLin(db) = 10^(db/20).
 /// À utiliser pour appliquer un gain (gainDb -> facteur multiplicatif).
+/// Implémenté via exp2 (exact, voir constantes ci-dessus).
 [[nodiscard]] inline float dbToLin(float dB) noexcept
 {
-    return std::pow(10.0f, dB * (1.0f / 20.0f));
+    return std::exp2(dB * kLog2_10_over20);
 }
 
 /// Facteur linéaire d'amplitude -> dB. linToDb(x) = 20*log10(x).
-/// kEpsilon ajouté pour rester fini sur x == 0.
+/// kEpsilon ajouté pour rester fini sur x == 0. Implémenté via log2 (exact).
 [[nodiscard]] inline float linToDb(float linear) noexcept
 {
-    return 20.0f * std::log10(linear + kEpsilon);
+    return k20_over_log2_10 * std::log2(linear + kEpsilon);
 }
 
 // ── Conversions dB : PUISSANCE (/10) ─────────────────────────────────────────
 
 /// dB de puissance -> puissance linéaire. dbToPower(db) = 10^(db/10).
 /// À utiliser pour les calculs Automix (somme de puissances pondérées).
+/// Implémenté via exp2 (exact, voir constantes ci-dessus).
 [[nodiscard]] inline float dbToPower(float dB) noexcept
 {
-    return std::pow(10.0f, dB * (1.0f / 10.0f));
+    return std::exp2(dB * kLog2_10_over10);
 }
 
 /// Puissance linéaire -> dB. powerToDb(p) = 10*log10(p).
 /// C'est la conversion à utiliser en sortie d'un détecteur d'enveloppe de
 /// puissance (mean(x^2)). kEpsilon ajouté pour rester fini sur p == 0.
+/// Implémenté via log2 (exact).
 [[nodiscard]] inline float powerToDb(float power) noexcept
 {
-    return 10.0f * std::log10(power + kEpsilon);
+    return k10_over_log2_10 * std::log2(power + kEpsilon);
 }
 
 // ── Coefficient un-pôle ──────────────────────────────────────────────────────

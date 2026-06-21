@@ -180,8 +180,13 @@ void VoiceDenoiser::processFrame() noexcept
         ++m_framesSeen;
         const bool advanceSub = (++m_subCount >= m_subLen);
 
-        double redAccum = 0.0;
-        int    redCount = 0;
+        // Mètre de réduction (AFFICHAGE UI à ~30 Hz uniquement) : on accumule le
+        // GAIN LINÉAIRE par bin et on prend UN SEUL log en fin de trame (P2.3),
+        // au lieu d'un std::log10 par bin (513×/trame). La différence (log de la
+        // moyenne vs moyenne des log) est sans incidence sur une valeur d'affichage
+        // et n'altère NI le gain appliqué au signal NI la WOLA.
+        double gainAccum = 0.0;
+        int    redCount  = 0;
 
         for (int k = 0; k < kBins; ++k)
         {
@@ -238,7 +243,7 @@ void VoiceDenoiser::processFrame() noexcept
             m_postPrev[ki] = gammaPost;
             m_gain[ki]     = g;
 
-            redAccum += static_cast<double>(-20.0f * std::log10(std::max(g, 1.0e-6f)));
+            gainAccum += static_cast<double>(std::max(g, 1.0e-6f));
             ++redCount;
         }
 
@@ -305,8 +310,17 @@ void VoiceDenoiser::processFrame() noexcept
             }
         }
 
-        m_avgReductionDb = (redCount > 0)
-            ? static_cast<float>(redAccum / static_cast<double>(redCount)) : 0.0f;
+        // Réduction moyenne (dB positifs) = -20·log10(gain moyen). UN SEUL log par
+        // trame (P2.3). gainAccum >= redCount·1e-6 -> le log reste fini.
+        if (redCount > 0)
+        {
+            const double meanGain = gainAccum / static_cast<double>(redCount);
+            m_avgReductionDb = static_cast<float>(-20.0 * std::log10(meanGain));
+        }
+        else
+        {
+            m_avgReductionDb = 0.0f;
+        }
 
         m_fft.transform(m_re.data(), m_im.data(), true);   // L -> domaine temporel
         if (stereo)

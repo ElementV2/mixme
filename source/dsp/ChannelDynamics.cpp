@@ -98,7 +98,9 @@ float ChannelDynamics::processSample(float x) noexcept
 
     // Niveau instantané du sidechain (= le signal lui-même) en dB d'AMPLITUDE.
     const float ax = std::abs(x);
-    const float xDb = (ax > 0.0f) ? 20.0f * std::log10(ax) : kSilenceDb;
+    // 20·log10(ax) == (20/log2(10))·log2(ax) : équivalence exacte (P2.2),
+    // log2 plus rapide que log10. Cas ax<=0 -> kSilenceDb inchangé.
+    const float xDb = (ax > 0.0f) ? k20_over_log2_10 * std::log2(ax) : kSilenceDb;
     return x * dbToLin(computeTotalGainDb(xDb));
 }
 
@@ -111,7 +113,8 @@ void ChannelDynamics::processStereoSample(float& l, float& r) noexcept
         return;
 
     const float m = std::max(std::abs(l), std::abs(r));
-    const float xDb = (m > 0.0f) ? 20.0f * std::log10(m) : kSilenceDb;
+    // 20·log10(m) == (20/log2(10))·log2(m) : équivalence exacte (P2.2).
+    const float xDb = (m > 0.0f) ? k20_over_log2_10 * std::log2(m) : kSilenceDb;
     const float g = dbToLin(computeTotalGainDb(xDb));
     l *= g;
     r *= g;

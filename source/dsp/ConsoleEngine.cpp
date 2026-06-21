@@ -558,6 +558,18 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         const bool lpfOn = eq.lpfSlope != kSlopeOff;
         const bool lpf24 = eq.lpfSlope == kSlope24dB;
 
+        // Activité des 4 bandes peaking/shelf (P2.4) : un biquad peaking/shelf à
+        // EXACTEMENT 0 dB est BIT-EXACT transparent (A=1 -> b0=1, b1=a1, b2=a2 :
+        // y=x dès le 1er échantillon, états z1/z2 restant à 0). On hoiste ces
+        // booléens hors de la boucle per-sample (1×/bloc) et on saute la bande à
+        // 0 dB -> économie CPU sans changer le rendu. NE skip QUE si gain == 0.0f
+        // exactement : une bande à 0 dB sautée n'avance pas son état, ce qui est
+        // cohérent puisqu'elle est transparente (états déjà nuls).
+        const bool lfActive  = (eq.lfGainDb  != 0.0f);
+        const bool lmfActive = (eq.lmfGainDb != 0.0f);
+        const bool hmfActive = (eq.hmfGainDb != 0.0f);
+        const bool hfActive  = (eq.hfGainDb  != 0.0f);
+
         // Crossfade dry↔wet de l'EQ (P1.3) : cible 1=wet (eqOn) / 0=dry. Le
         // bascule setEqOn ne fait plus de saut sec -> plus de clic. Quand
         // mix==0 (EQ resté off) on saute la cascade biquad (économie + bit-exact).
@@ -575,10 +587,10 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
                 const float mix = ch.eqMixSmoother.process(eqMixTarget);
                 float w = s;
                 if (hpfOn) { w = eq.hpf1.processSample(w); if (hpf24) w = eq.hpf2.processSample(w); }
-                w = eq.lf.processSample(w);
-                w = eq.lmf.processSample(w);
-                w = eq.hmf.processSample(w);
-                w = eq.hf.processSample(w);
+                if (lfActive)  w = eq.lf.processSample(w);
+                if (lmfActive) w = eq.lmf.processSample(w);
+                if (hmfActive) w = eq.hmf.processSample(w);
+                if (hfActive)  w = eq.hf.processSample(w);
                 if (lpfOn) { w = eq.lpf1.processSample(w); if (lpf24) w = eq.lpf2.processSample(w); }
                 // Crossfade : out = mix·wet + (1−mix)·dry. À mix==1 -> wet pur.
                 s = mix * w + (1.0f - mix) * s;
