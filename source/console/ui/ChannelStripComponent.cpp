@@ -217,13 +217,35 @@ void ChannelStripComponent::rebuildAttachments()
     m_muteButton.setButtonText(m_muteButton.getToggleState() ? "MUTED" : "MUTE");
 }
 
-// ── updateNameLabel — « CH n » ou « CH n/n+1 » si fusionné ───────────────────
+// ── updateNameLabel — « CH n » ou « CH n/n+1 » selon le mode d'appairage ───────
 void ChannelStripComponent::updateNameLabel()
 {
     if (m_merged)
     {
+        // Cas intra-banc fusionné : maître double largeur, partenaire masquée.
         m_nameLabel.setText("CH " + juce::String(m_channelIndex + 1) + "/"
                                   + juce::String(m_channelIndex + 2),
+                            juce::dontSendNotification);
+        m_numLabel.setText("LR", juce::dontSendNotification);
+    }
+    else if (m_crossLayerRole == CrossLayerRole::CrossLayerMaster)
+    {
+        // Maître inter-banc : sa partenaire est sur le banc suivant.
+        // m_partnerChannel = voie globale de la partenaire (0-based).
+        const int partnerDisp = (m_partnerChannel >= 0) ? (m_partnerChannel + 1)
+                                                        : (m_channelIndex + 2);
+        m_nameLabel.setText("CH " + juce::String(m_channelIndex + 1) + "/"
+                                  + juce::String(partnerDisp),
+                            juce::dontSendNotification);
+        m_numLabel.setText("LR", juce::dontSendNotification);
+    }
+    else if (m_crossLayerRole == CrossLayerRole::CrossLayerPartner)
+    {
+        // Partenaire inter-banc : son maître est sur le banc précédent.
+        const int masterDisp = (m_partnerChannel >= 0) ? (m_partnerChannel + 1)
+                                                       : (m_channelIndex);   // ch-1+1=ch
+        m_nameLabel.setText("CH " + juce::String(masterDisp) + "/"
+                                  + juce::String(m_channelIndex + 1),
                             juce::dontSendNotification);
         m_numLabel.setText("LR", juce::dontSendNotification);
     }
@@ -241,10 +263,93 @@ void ChannelStripComponent::setMergedPair(bool merged)
 {
     if (m_merged == merged) return;
     m_merged = merged;
+    // Quand on entre dans le mode merged intra-banc, on efface l'état inter-banc
+    // pour ne pas avoir deux états contradictoires.
+    if (merged && m_crossLayerRole != CrossLayerRole::None)
+    {
+        m_crossLayerRole  = CrossLayerRole::None;
+        m_partnerChannel  = -1;
+    }
     updateNameLabel();
     // Paire L/R en dur -> le pan n'a pas de sens sur la tranche fusionnée.
     m_panSlider.setVisible(!merged);
     m_panLabel.setVisible(!merged);
+    // Réactiver les contrôles si on sort du mode partner désactivé.
+    if (!merged && !m_inactive)
+        setInactive(false);
+    repaint();
+}
+
+// ── setCrossLayerRole — état de lien inter-banc (maître ou partenaire) ────────
+// role = CrossLayerMaster  : tranche maître visible, partenaire hors banc.
+//        CrossLayerPartner : tranche partenaire visible, maître hors banc.
+//        None              : pas de lien inter-banc (remet l'état normal).
+// partnerChannel : indice global (0-based) de la voie partenaire/maître.
+void ChannelStripComponent::setCrossLayerRole(CrossLayerRole role, int partnerChannel)
+{
+    const bool changed = (m_crossLayerRole != role) || (m_partnerChannel != partnerChannel);
+    if (!changed) return;
+
+    m_crossLayerRole  = role;
+    m_partnerChannel  = partnerChannel;
+
+    // Effacer le mode merged si on entre dans un mode inter-banc.
+    if (role != CrossLayerRole::None && m_merged)
+    {
+        m_merged = false;
+    }
+
+    updateNameLabel();
+
+    if (role == CrossLayerRole::CrossLayerMaster)
+    {
+        // Maître inter-banc : tranche normale mais PAN masqué (paire L/R) + contrôles actifs.
+        m_panSlider.setVisible(false);
+        m_panLabel.setVisible(false);
+        if (!m_inactive)
+        {
+            // Réactiver tous les contrôles de mix (le maître pilote la paire)
+            m_trimSlider.setEnabled(true);
+            m_faderSlider.setEnabled(true);
+            m_muteButton.setEnabled(true);
+            m_soloButton.setEnabled(true);
+            m_ovrButton.setEnabled(true);
+            m_autoButton.setEnabled(true);
+            m_linkButton.setEnabled(true);
+            m_groupBadge.setEnabled(true);
+        }
+        setAlpha(1.0f);
+    }
+    else if (role == CrossLayerRole::CrossLayerPartner)
+    {
+        // Partenaire inter-banc : contrôles de mix désactivés (écrasés par le maître).
+        // Choix : le bouton LINK reste actif pour permettre de délier.
+        // Justification : l'utilisateur doit pouvoir délier sans aller sur l'autre banc ;
+        // les autres contrôles sont désactivés car tout changement serait écrasé au prochain
+        // processBlock (le maître miroir ses réglages sur la partenaire).
+        m_panSlider.setVisible(false);
+        m_panLabel.setVisible(false);
+        m_trimSlider.setEnabled(false);
+        m_faderSlider.setEnabled(false);
+        m_muteButton.setEnabled(false);
+        m_soloButton.setEnabled(false);
+        m_ovrButton.setEnabled(false);
+        m_autoButton.setEnabled(false);
+        m_groupBadge.setEnabled(false);
+        m_linkButton.setEnabled(true);   // délier possible depuis la partenaire
+        setAlpha(0.55f);                 // grisée pour signaler l'état esclave
+    }
+    else // None
+    {
+        // Retour à l'état normal
+        m_panSlider.setVisible(true);
+        m_panLabel.setVisible(true);
+        if (!m_inactive)
+            setInactive(false);   // réactive les contrôles + remet alpha=1
+        else
+            setInactive(true);
+    }
+
     repaint();
 }
 

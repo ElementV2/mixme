@@ -73,6 +73,13 @@ private:
     // true si le LINK stéréo de la voie globale est actif (lecture APVTS).
     [[nodiscard]] bool channelLinkOn(int globalChannel) const;
 
+    // Calcule le rôle de lien d'une voie globale g sur l'ensemble [0, numActive).
+    // Appairage glouton gauche→droite : une voie est MAÎTRE si channelLinkOn(g) est
+    // actif ET qu'elle n'est pas déjà la partenaire de g-1.
+    // Retourne le rôle et, via partnerOut, la voie partenaire/maître correspondante.
+    [[nodiscard]] ChannelStripComponent::CrossLayerRole
+        computeGlobalLinkRole(int globalChannel, int numActive, int& partnerOut) const;
+
     // Change le canal sélectionné et met à jour le highlight des strips + EqEditor.
     void selectChannel(int globalChannel);
 
@@ -89,7 +96,13 @@ private:
     int m_currentMode { 0 };
 
     // Masque des états LINK du layer courant (re-layout de fusion sur changement).
+    // On inclut aussi les voies de frontière : lastVoiceOfBanc (layerOffset + 15 - 1)
+    // et firstVoiceOfNextBanc (layerOffset + 16) pour détecter les liens inter-banc.
     int m_lastLinkMask { -1 };
+    // Lien de la dernière voie du banc précédent (frontière haute) et du premier du
+    // banc suivant (frontière basse), pour détecter les changements inter-banc.
+    bool m_lastBoundaryLinkPrev { false };   // link de layerOffset-1 (banc précédent)
+    bool m_lastBoundaryLinkNext { false };   // link de layerOffset+15 (fin du banc)
 
     ConsoleLookAndFeel m_laf;
 

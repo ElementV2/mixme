@@ -136,9 +136,15 @@ AUTOMIX, puis SOLO.
   LINK        STEREO : appaire la voie avec la SUIVANTE (ex. CH1 + CH2). Les deux
               tranches FUSIONNENT en une seule, plus large, nommee "CH 1/2". Tout
               est alors commun L/R : fader, mute, solo, EQ, gate, comp, denoise.
-              La paire est panoramisee en dur Gauche/Droite -> image stereo nette,
-              zero pompage. A activer sur la voie de GAUCHE de la paire. Re-cliquer
-              LINK pour separer les deux voies.
+              La paire = UNE seule voix d'automix (meme gain L/R, image preservee).
+              Panoramisee en dur Gauche/Droite. A activer sur la voie de GAUCHE de
+              la paire. Re-cliquer LINK pour separer.
+              CAS A CHEVAL SUR DEUX LAYERS (ex. CH16 + CH17, 32/33, 48/49) : pas de
+              fusion possible (les deux tranches sont sur des bancs differents).
+              La maitre (CH16) reste sur son banc, libellee "CH 16/17" + LINK
+              allume -> c'est elle qui PILOTE la paire. La partenaire (CH17) apparait
+              GRISEE sur le banc suivant, ses controles desactives (pilotes par la
+              maitre). Tu regles donc la paire depuis la voie de GAUCHE.
   FADER       Niveau de la voie (ta consigne). PAN : panoramique (masque quand la
               voie est LINK).
   MUTE / SOLO : classiques.

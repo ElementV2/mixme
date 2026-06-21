@@ -508,24 +508,100 @@ void ConsoleEditor::resized()
     if (m_dynEditor)     m_dynEditor->setBounds(stripsCol);
     if (m_denoiseEditor) m_denoiseEditor->setBounds(stripsCol);
 
-    // Layout interne des strips, avec FUSION des paires stéréo liées : une voie
-    // maître (LINK actif + voisine active) occupe 2 emplacements (« CH n/n+1 ») et
-    // sa partenaire est masquée. Appairage glouton gauche->droite.
+    // Layout interne des strips, avec FUSION des paires stéréo liées.
+    //
+    // Trois cas distingués selon le rôle de la voie globale :
+    //   a) MAÎTRE INTRA-BANC  : partenaire visible dans ce banc
+    //                          → fusion double largeur "CH n/n+1", partenaire masquée.
+    //   b) MAÎTRE INTER-BANC  : partenaire sur le banc suivant (hors vue)
+    //                          → tranche simple largeur, nom "CH n/n+1", PAN masqué,
+    //                            badge LINK allumé, contrôles de mix actifs.
+    //   c) PARTENAIRE INTER-BANC : maître sur le banc précédent (hors vue)
+    //                          → tranche simple largeur, nom "CH n-1/n", grisée,
+    //                            contrôles de mix désactivés (pilotés par le maître).
+    //
+    // Appairage glouton gauche→droite sur l'ensemble [0, numActive).
     {
-        const int n    = kNumStrips;
-        const int gap4 = 4;
-        const int sw   = juce::jmax(1, (m_stripsArea.getWidth() - (n - 1) * gap4) / n);
-        const int sh   = m_stripsArea.getHeight();
+        const int n         = kNumStrips;
+        const int gap4      = 4;
+        const int sw        = juce::jmax(1, (m_stripsArea.getWidth() - (n - 1) * gap4) / n);
+        const int sh        = m_stripsArea.getHeight();
         const int numActive = m_processor.getConsoleNumChannels();
 
+        // Pré-calculer le rôle global de chaque voie visible dans ce banc.
+        // On stocke : role + partenaire + si la partenaire est DANS ce banc.
+        struct StripRole
+        {
+            ChannelStripComponent::CrossLayerRole crossRole { ChannelStripComponent::CrossLayerRole::None };
+            int  partnerGlobal { -1 };
+            bool intraPartnerVisible { false };  // true si partenaire intra-banc
+        };
+        std::array<StripRole, kNumStrips> roles;
+
+        // Simulation appairage glouton sur l'ensemble des voies, en filtrant sur le banc.
+        // On doit simuler depuis la voie 0 pour respecter l'appairage glouton global.
+        // On collecte les rôles pour [layerOffset .. layerOffset+n-1].
+        {
+            bool skipNext = false;
+            for (int g = 0; g < numActive + 1; ++g)
+            {
+                if (skipNext) { skipNext = false; continue; }
+                // Voie visible dans ce banc ?
+                const int i = g - m_layerOffset;
+
+                if (g < numActive && channelLinkOn(g) && (g + 1) < numActive)
+                {
+                    // g est un maître.
+                    const int partner = g + 1;
+                    const int pi      = partner - m_layerOffset;   // indice banc du partenaire
+
+                    if (i >= 0 && i < n)
+                    {
+                        // Maître visible dans ce banc.
+                        if (pi >= 0 && pi < n)
+                        {
+                            // Partenaire aussi visible → fusion intra-banc.
+                            roles[i].crossRole            = ChannelStripComponent::CrossLayerRole::None;
+                            roles[i].partnerGlobal        = partner;
+                            roles[i].intraPartnerVisible  = true;
+
+                            roles[pi].crossRole           = ChannelStripComponent::CrossLayerRole::None;
+                            roles[pi].partnerGlobal       = g;
+                            roles[pi].intraPartnerVisible = false; // sera masquée
+                        }
+                        else
+                        {
+                            // Partenaire hors banc → CrossLayerMaster.
+                            roles[i].crossRole            = ChannelStripComponent::CrossLayerRole::CrossLayerMaster;
+                            roles[i].partnerGlobal        = partner;
+                            roles[i].intraPartnerVisible  = false;
+                        }
+                    }
+                    else if (pi >= 0 && pi < n)
+                    {
+                        // Partenaire visible mais maître hors banc → CrossLayerPartner.
+                        roles[pi].crossRole            = ChannelStripComponent::CrossLayerRole::CrossLayerPartner;
+                        roles[pi].partnerGlobal        = g;
+                        roles[pi].intraPartnerVisible  = false;
+                    }
+
+                    skipNext = true;  // sauter la partenaire dans la boucle principale
+                }
+                // Les voies sans LINK gardent le rôle None par défaut.
+            }
+        }
+
+        // Maintenant appliquer les rôles calculés aux strips, en passant intra-banc
+        // en priorité car prevMaster gère la partenaire masquée.
         bool prevMaster = false;
         for (int i = 0; i < n; ++i)
         {
             if (!m_strips[i]) { prevMaster = false; continue; }
-            const int g = m_layerOffset + i;
 
-            if (prevMaster)   // cette tranche est la partenaire -> fusionnée/masquée
+            if (prevMaster)
             {
+                // Partenaire intra-banc : masquée (comportement existant préservé).
+                m_strips[i]->setCrossLayerRole(ChannelStripComponent::CrossLayerRole::None);
                 m_strips[i]->setMergedPair(false);
                 m_strips[i]->setVisible(false);
                 prevMaster = false;
@@ -533,19 +609,43 @@ void ConsoleEditor::resized()
             }
 
             m_strips[i]->setVisible(true);
-            const bool canMaster = (g < numActive) && (i + 1 < n) && (g + 1 < numActive)
-                                   && channelLinkOn(g);
-            if (canMaster)
+
+            const auto& role = roles[i];
+
+            if (role.intraPartnerVisible)
             {
+                // Cas (a) : maître intra-banc → fusion double largeur.
+                m_strips[i]->setCrossLayerRole(ChannelStripComponent::CrossLayerRole::None);
                 m_strips[i]->setMergedPair(true);
                 m_strips[i]->setBounds(i * (sw + gap4), 0, 2 * sw + gap4, sh);
+                prevMaster = true;
+            }
+            else if (role.crossRole == ChannelStripComponent::CrossLayerRole::CrossLayerMaster)
+            {
+                // Cas (b) : maître inter-banc → simple largeur, nom "CH n/n+1", PAN masqué.
+                m_strips[i]->setMergedPair(false);
+                m_strips[i]->setCrossLayerRole(ChannelStripComponent::CrossLayerRole::CrossLayerMaster,
+                                               role.partnerGlobal);
+                m_strips[i]->setBounds(i * (sw + gap4), 0, sw, sh);
+                prevMaster = false;
+            }
+            else if (role.crossRole == ChannelStripComponent::CrossLayerRole::CrossLayerPartner)
+            {
+                // Cas (c) : partenaire inter-banc → simple largeur, grisée, contrôles désactivés.
+                m_strips[i]->setMergedPair(false);
+                m_strips[i]->setCrossLayerRole(ChannelStripComponent::CrossLayerRole::CrossLayerPartner,
+                                               role.partnerGlobal);
+                m_strips[i]->setBounds(i * (sw + gap4), 0, sw, sh);
+                prevMaster = false;
             }
             else
             {
+                // Cas normal : pas de lien.
+                m_strips[i]->setCrossLayerRole(ChannelStripComponent::CrossLayerRole::None);
                 m_strips[i]->setMergedPair(false);
                 m_strips[i]->setBounds(i * (sw + gap4), 0, sw, sh);
+                prevMaster = false;
             }
-            prevMaster = canMaster;
         }
     }
 
@@ -692,28 +792,53 @@ void ConsoleEditor::timerCallback()
     if (m_currentMode == 0)
     {
         // Re-fusionne les tranches si un LINK a changé (clic sur un bouton LINK).
+        // On surveille aussi les voies de FRONTIÈRE inter-banc :
+        //   - layerOffset - 1  (dernière voie du banc précédent, si elle existe)
+        //   - layerOffset + kNumStrips - 1  (dernière voie de ce banc)
+        // Si l'une d'elles change, cela peut créer/détruire un lien inter-banc.
+        const int numActive = m_processor.getConsoleNumChannels();
+
         int mask = 0;
         for (int i = 0; i < kNumStrips; ++i)
             if (channelLinkOn(m_layerOffset + i)) mask |= (1 << i);
-        if (mask != m_lastLinkMask)
+
+        // Voie précédant le banc (peut être maître d'une paire qui empiète sur ce banc).
+        const bool boundaryPrev = (m_layerOffset > 0)
+                                  ? channelLinkOn(m_layerOffset - 1)
+                                  : false;
+        // Dernière voie du banc (peut être maître dont la partenaire est sur le banc suivant).
+        const bool boundaryNext = (m_layerOffset + kNumStrips - 1 < numActive)
+                                  ? channelLinkOn(m_layerOffset + kNumStrips - 1)
+                                  : false;
+
+        if (mask != m_lastLinkMask
+            || boundaryPrev != m_lastBoundaryLinkPrev
+            || boundaryNext != m_lastBoundaryLinkNext)
         {
-            m_lastLinkMask = mask;
-            resized();   // recalcule la fusion des paires
+            m_lastLinkMask           = mask;
+            m_lastBoundaryLinkPrev   = boundaryPrev;
+            m_lastBoundaryLinkNext   = boundaryNext;
+            resized();   // recalcule la fusion des paires (intra + inter-banc)
         }
 
         for (int i = 0; i < kNumStrips; ++i)
         {
             if (!m_strips[i]) continue;
-            const int globalCh    = m_layerOffset + i;
-            const int partnerCh   = globalCh + 1;
-            const int numActive   = m_processor.getConsoleNumChannels();
+            const int globalCh = m_layerOffset + i;
 
             float meterDb = m_processor.getChMeterDb(globalCh);
 
-            // Pour une tranche maître fusionnée (LINK actif), on prend le maximum
-            // des deux voies de la paire afin d'afficher le signal sur les deux canaux.
-            if (m_strips[i]->isMergedPair() && partnerCh < numActive)
-                meterDb = juce::jmax(meterDb, m_processor.getChMeterDb(partnerCh));
+            // Pour une tranche maître (intra-banc fusionnée OU inter-banc CrossLayerMaster),
+            // on prend le maximum des deux voies de la paire.
+            const bool isMaster = m_strips[i]->isMergedPair()
+                                  || (m_strips[i]->getCrossLayerRole()
+                                      == ChannelStripComponent::CrossLayerRole::CrossLayerMaster);
+            if (isMaster)
+            {
+                const int partnerCh = globalCh + 1;
+                if (partnerCh < numActive)
+                    meterDb = juce::jmax(meterDb, m_processor.getChMeterDb(partnerCh));
+            }
 
             m_strips[i]->updateMeters(meterDb,
                                       m_processor.getChAutomixGainDb(globalCh));
@@ -751,6 +876,54 @@ bool ConsoleEditor::channelLinkOn(int globalChannel) const
     if (auto* p = m_processor.getAPVTS().getRawParameterValue(chParam(globalChannel, kChDnStereoLink)))
         return p->load() > 0.5f;
     return false;
+}
+
+// ── computeGlobalLinkRole ─────────────────────────────────────────────────────
+// Appairage glouton gauche→droite sur [0, numActive).
+// Une voie g est MAÎTRE si :
+//   - channelLinkOn(g) est actif, ET
+//   - g est pair dans l'appairage glouton (elle n'est pas déjà la partenaire de g-1).
+// On simule l'appairage depuis 0 jusqu'à g pour déterminer le rôle exact.
+ChannelStripComponent::CrossLayerRole
+ConsoleEditor::computeGlobalLinkRole(int g, int numActive, int& partnerOut) const
+{
+    partnerOut = -1;
+    if (g < 0 || g >= numActive) return ChannelStripComponent::CrossLayerRole::None;
+
+    // Simulation de l'appairage glouton depuis la voie 0 jusqu'à g.
+    // isMaster[i] = true si la voie i est un maître dans l'appairage glouton.
+    bool prevWasMaster = false;
+    for (int i = 0; i <= g; ++i)
+    {
+        if (prevWasMaster)
+        {
+            // La voie i est la partenaire de i-1.
+            if (i == g)
+            {
+                partnerOut = i - 1;  // le maître
+                return ChannelStripComponent::CrossLayerRole::CrossLayerPartner;
+            }
+            prevWasMaster = false;
+        }
+        else
+        {
+            const bool linked = (i < numActive) && channelLinkOn(i) && (i + 1 < numActive);
+            if (linked)
+            {
+                if (i == g)
+                {
+                    partnerOut = i + 1;  // la partenaire
+                    return ChannelStripComponent::CrossLayerRole::CrossLayerMaster;
+                }
+                prevWasMaster = true;
+            }
+            else
+            {
+                if (i == g) return ChannelStripComponent::CrossLayerRole::None;
+            }
+        }
+    }
+    return ChannelStripComponent::CrossLayerRole::None;
 }
 
 void ConsoleEditor::updateClearSoloButton()

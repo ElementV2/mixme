@@ -59,6 +59,19 @@ public:
     void setMergedPair(bool merged);
     [[nodiscard]] bool isMergedPair() const noexcept { return m_merged; }
 
+    // Rôle de lien inter-banc (quand la paire chevauche la frontière de banc).
+    // None           : pas de lien, ou lien intra-banc géré par setMergedPair.
+    // CrossLayerMaster  : maître (voie n) dont la partenaire (n+1) est sur le banc
+    //                     suivant. Affichage : simple largeur, nom "CH n/n+1",
+    //                     badge LINK allumé, PAN masqué.
+    // CrossLayerPartner : partenaire (voie n+1) dont le maître (n) est sur le banc
+    //                     précédent. Affichage : simple largeur, nom "CH n-1/n",
+    //                     grisée + contrôles de mix désactivés (écrasés par le maître).
+    enum class CrossLayerRole { None, CrossLayerMaster, CrossLayerPartner };
+
+    void setCrossLayerRole(CrossLayerRole role, int partnerChannel = -1);
+    [[nodiscard]] CrossLayerRole getCrossLayerRole() const noexcept { return m_crossLayerRole; }
+
     // Callback déclenché lors d'un clic sur l'en-tête (nom/numéro) de la tranche.
     // L'éditeur assigne ce callback pour gérer la sélection de voie.
     // Signature : void(int globalChannel)
@@ -183,10 +196,12 @@ private:
 
     // ── Données ──────────────────────────────────────────────────────────────
     juce::AudioProcessorValueTreeState& m_apvts;
-    int  m_channelIndex { 0 };
-    bool m_inactive     { false };
-    bool m_selected     { false };
-    bool m_merged       { false };   // paire stéréo fusionnée (CH n/n+1)
+    int  m_channelIndex   { 0 };
+    bool m_inactive       { false };
+    bool m_selected       { false };
+    bool m_merged         { false };   // paire stéréo fusionnée (CH n/n+1)
+    CrossLayerRole m_crossLayerRole { CrossLayerRole::None };
+    int  m_partnerChannel { -1 };      // voie partenaire inter-banc (-1 si aucune)
 
     // Niveau courant pour le repaint du vu-mètre (mis à jour par updateMeters).
     float m_meterDb       { -100.0f };
