@@ -109,8 +109,10 @@ IMPORTANT : les vues EQ / Gate-Comp / Denoise agissent sur la VOIE SELECTIONNEE.
 Pour choisir la voie, va dans la vue "Mixme" et CLIQUE sur l'EN-TETE d'une
 tranche (elle se met en surbrillance).
 
-A droite : panneau MUTE OVERRIDE (groupes a/b/c) + LAYERS (banques de 16 voies :
-CH 1-16, 17-32, 33-48, 49-64). Le master (fader + mute + vu-metre) est a cote.
+A droite : UNE seule colonne empilee de haut en bas -> le MASTER (fader + mute +
+double vu-metre, la plus grande boite), puis MUTE OVERRIDE (groupes a/b/c), puis
+LAYERS (banques de 16 voies : CH 1-16, 17-32, 33-48, 49-64). Cette colonne reste
+visible quel que soit l'onglet (Mixme / EQ / Gate-Comp / Denoise).
 
 
 4. VUE "Mixme" — LA TABLE DE MIXAGE
@@ -239,7 +241,8 @@ branches et ca nettoie.
   de la paire -> denoise + gate + comp + EQ calcules en commun L/R (un seul gain),
   image stereo preservee, pas de pompage. Pour des micros mono, laisse LINK off.
 
-Un vu-metre "DENOISE GR" montre la reduction de bruit en temps reel.
+Un GRAPHE d'ATTENUATION defilant (sous les knobs) montre la reduction de bruit dans
+le temps + la valeur live en dB -- tu vois en continu ce que le denoise enleve.
 
 Reglage rapide : selectionne la voie -> ON -> monte REDUCTION jusqu'a ce que le
 souffle disparaisse, puis ajuste THRESHOLD/SMOOTHING si la voix s'abime. (Activer ON

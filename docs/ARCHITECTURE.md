@@ -102,8 +102,9 @@ trim → EQ (6 étages) → VOICE DE-NOISE → GATE → COMP → [détection aut
 
 - **trim** : gain d'entrée (−24..+12 dB).
 - **EQ** : cascade série HPF → LF → LMF → HMF → HF → LPF (jusqu'à 8 biquads). Bypass
-  bit-exact quand `eqOn == false`. Coeffs recalculés seulement sur changement (flag dirty,
-  1×/bloc), jamais par échantillon.
+  bit-exact quand `eqOn == false` (avec un **crossfade dry/wet court** à la bascule pour éviter
+  le clic). Les bandes peaking/shelf à exactement 0 dB sont sautées (transparentes au bit près).
+  Coeffs recalculés seulement sur changement (flag dirty, 1×/bloc), jamais par échantillon.
 - **voice de-noise** : réduction spectrale STFT, désactivable globalement (porte la latence,
   voir plus bas). Bypass = entrée retardée sans coloration.
 - **gate / comp** : `ChannelDynamics`, feed-forward en domaine log. Bypass bit-exact OFF.
@@ -112,6 +113,10 @@ trim → EQ (6 étages) → VOICE DE-NOISE → GATE → COMP → [détection aut
   gain-sharing par groupe est calculé sur ces niveaux (voir `DSP_SPEC.md §4`).
 - **fader / pan / master** : niveau de voie, panoramique equal-power, accumulation dans
   le mix stéréo (scratch interne) servant au mètre master et, en mode MIX, aux sorties 1/2.
+- **Anti-clic** : trim, fader, pan et master (et la coupure mute/solo/groupOverride, 0↔1) sont
+  **lissés par échantillon** (one-pole linéaire, ~12 ms ; coupures ~7 ms) en plus du
+  `GainSmoother` de l'automix → pas de zipper ni de pop. Exact au bit près en régime établi
+  (settle vers la cible + amorçage au 1er bloc).
 
 ### Modes de voie et masters de groupe
 
@@ -214,8 +219,8 @@ CLAUDE.md §1.2.
   `DynamicsEditorComponent`, `DenoiseEditorComponent` — ces trois dernières agissent sur la
   voie sélectionnée. **Top bar** : `PRESET` · `CLR SOLO` · **`OUT: MIX`/`OUT: STEMS`** (toggle
   attaché à `mixOut`) · onglets [ Mixme | EQ | Gate/Comp | Denoise ] · wordmark `MIXME`.
-  Panneau droit : MUTE OVERRIDE a/b/c + sélecteur de LAYERS (banques de 16 voies). Master :
-  fader + mute + double vu-mètre.
+  **Colonne droite UNIQUE** (globale) empilée : MASTER (boîte haute — fader/mute/double
+  vu-mètre dominant) puis MUTE OVERRIDE a/b/c puis sélecteur de LAYERS (banques de 16 voies).
 - **Tranche** (`ChannelStripComponent`) : TRIM horizontal au-dessus du MUTE ; l'affichage de
   l'automix se fait sur le FADER via un **repère fantôme** (`GhostMarkerOverlay` : ligne ambrée
   + chevron au niveau réel = fader + gain d'automix) plus une lecture chiffrée « AUTOMIX

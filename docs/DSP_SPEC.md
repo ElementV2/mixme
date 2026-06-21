@@ -57,13 +57,24 @@ si targetDb > currentDb : currentDb += attackCoef *(targetDb - currentDb)
 sinon                   : currentDb += releaseCoef*(targetDb - currentDb)
 ```
 
-- Travaille en domaine perceptif (dB). La conversion dB → facteur linéaire d'amplitude
-  anti-zipper se fait plus tard, au niveau moteur/plugin.
+- Travaille en domaine perceptif (dB). Lisse UNIQUEMENT le gain d'**automix**.
 - Défauts : attack 30 ms (montée du fader), release 250 ms (descente).
 - API : `prepare(Params)` / `prepare(double sr)`, `setTimes`, `reset(initialDb=0)`,
   `processSample(targetDb)`, `getCurrentDb()`, `getCurrentGainLinear()` (dB → /20).
 
 Tests : step de gain → temps pour atteindre 63 % == time constant (±tolérance).
+
+### Lissage anti-clic des autres gains (`ConsoleEngine::LinearSmoother`)
+Le `GainSmoother` ci-dessus ne couvre que l'automix. Les autres gains de la chaîne
+(**trim, fader, pan L/R, master**, et la coupure combinée **mute/solo/groupMute/groupOverride**
+qui est un saut 0↔1) sont lissés **par échantillon** par un one-pole **LINÉAIRE** distinct
+(`current += coef·(target − current)`) — surtout PAS en dB (un facteur 0 donnerait −∞).
+Constantes : ~12 ms (trim/fader/pan/master), ~7 ms (coupures), ~7 ms (crossfade bypass EQ).
+« Settle exact » : dès `|current − target| < 1e-7`, on colle à la cible → **sortie bit-exacte
+en régime établi** (et pas de traîne dénormale). Amorçage au 1er bloc (`m_primed`) : snap aux
+cibles → une config statique posée avant lecture est exacte dès le 1er échantillon ; les rampes
+n'apparaissent que sur un changement EN COURS de lecture (le vrai cas « clic »). De-noise : un
+crossfade wet/dry par trame à l'(dés)activation + lissage temporel du gain de Wiener par bin.
 
 ---
 
@@ -78,6 +89,10 @@ est explicite dans les noms — c'est le piège n°1 : choisir le helper dont le
 | amplitude  | `dbToLin(db) = 10^(db/20)`   | `linToDb(x) = 20*log10(x)`    |
 | puissance  | `dbToPower(db) = 10^(db/10)` | `powerToDb(p) = 10*log10(p)`  |
 
+- **Implémentation** : ces identités sont calculées via `exp2`/`log2` (changement de base par
+  `log2(10) = 3.3219280…`), p.ex. `dbToLin(db) = exp2(db · log2(10)/20)` et
+  `linToDb(x) = log2(x)·20/log2(10)`. C'est **exactement** la même fonction mathématique que
+  `pow`/`log10` (aucune approximation), mais plus rapide sur le hot path per-sample ×64 voies.
 - `kEpsilon = 1e-30f` : plancher ajouté avant tout `log10` (évite `log(0)`). En puissance
   → −300 dB, en amplitude → −600 dB : sous tout signal utile, biais négligeable, résultat
   fini et déterministe sur silence absolu.

@@ -4,7 +4,12 @@
 > Il est volontairement complet : la mémoire locale de Claude (`~/.claude/...`) ne voyage
 > PAS d'une machine à l'autre — tout l'état utile est donc consigné ICI, dans le repo.
 
-Dernière mise à jour : 2026-06-21 (sortie MIX/STEMS `mixOut` ; LINK = une voix d'automix gain L=R ; tranche trim horizontal + repère fantôme automix ; page Denoise sans bouton ENGINE ; 13 globaux).
+Dernière mise à jour : 2026-06-21 (refonte UI : colonne droite UNIQUE empilée
+MASTER/OVERRIDE/LAYERS ; page Denoise = graphe d'atténuation défilant ; Gate/Comp ON ambre +
+valeurs propres. Audit qualité pro + corrections : P1 anti-clic (lissage par échantillon
+trim/fader/pan/master + rampe mute/solo + crossfade EQ/de-noise), P2 perf (exp2/log2, skip EQ
+0 dB), P3 robustesse (reset FIFO spectre, mirror atomique nb voies, reclamp sélection).
+Antérieur : sortie MIX/STEMS `mixOut` ; LINK = une voix d'automix gain L=R ; 13 globaux).
 
 ---
 
@@ -312,9 +317,10 @@ spectre. Mirrors : `getChMeterDb(ch)`, `getChAutomixGainDb(ch)`, `getNomCount(g)
 ### Disposition ACTUELLE (après simplification demandée par l'utilisateur)
 - **Top bar** : `PRESET` (cosmétique) · `CLR SOLO` (fonctionnel) · **`OUT: MIX` / `OUT: STEMS`**
   (toggle attaché à `mixOut` ; texte selon l'état) · onglets de vue
-  **[ Mixme | EQ | Gate/Comp | Denoise ]** · wordmark `MIXME`.
+  **[ Mixme | EQ | Gate/Comp | Denoise ]** · wordmark `MIXME` (à droite, hauteur calée car
+  `getLabelFont` cale la police sur la hauteur du label).
 - **PAS de panneau gauche** (supprimé : MIXME AUTOMIX ON/OFF, USER, MUTES). Les 16 tranches
-  s'étalent jusqu'au master.
+  s'étalent jusqu'à la **colonne droite**.
 - **Zone centrale** : 16 `ChannelStripComponent` (vue Mixme) OU `EqEditorComponent` (vue EQ)
   OU `DynamicsEditorComponent` (vue Gate/Comp) OU `DenoiseEditorComponent` (vue Denoise).
   Les vues EQ/Gate-Comp/Denoise agissent sur la VOIE SÉLECTIONNÉE (clic en-tête de tranche).
@@ -322,16 +328,23 @@ spectre. Mirrors : `getChMeterDb(ch)`, `getChAutomixGainDb(ch)`, `getNomCount(g)
     transfert du compresseur + vu-mètres de réduction de gain (mirrors `getGateReductionDb`/
     `getCompReductionDb`).
   - `DenoiseEditorComponent` : VOICE DE-NOISE. Un seul bouton **`ON` par voie** (param `dnOn`)
-    + knobs Threshold/Reduction/Smoothing + panneau d'info + vu-mètre de réduction (mirror
-    `getDenoiseReductionDb`). **Plus de bouton `ENGINE ON/OFF` global** : le bouton `ON` par
+    + knobs Threshold/Reduction/Smoothing + **graphe d'ATTÉNUATION défilant** (historique de la
+    réduction de gain dans le temps, alimenté par le mirror `getDenoiseReductionDb`, style
+    Waves NS1 / Acon DeNoise ; remplace l'ancien pavé de texte). **Plus de bouton `ENGINE ON/OFF`
+    global** : le bouton `ON` par
     voie pilote aussi le moteur global → `dnEnable` = OR de tous les `dnOn` des voies (le param
     `dnEnable` existe toujours et déclare la latence, mais n'a plus de bouton dédié). Le LINK
     stéréo (`dnStereoLink`) est sur la TRANCHE (page Mixme), pas ici. Estimation auto → pas de
     Learn.
-- **Master** : fader (`masterGain`) + MUTE (`masterMute`) + double vu-mètre.
-- **Panneau droit** : **MUTE OVERRIDE a/b/c** (pastille groupe + M rouge/O orange, attachés à
-  `groupMuteA/B/C` / `groupOverrideA/B/C`) + **LAYERS** (CH 1-16 / 17-32 / 33-48 / 49-64
-  uniquement — switch de banque).
+- **Colonne droite UNIQUE** (globale, toujours visible quel que soit le mode), empilée en
+  3 boîtes arrondies de haut en bas :
+  - **MASTER** (boîte HAUTE — prend tout le reste après les deux boîtes fixes du bas, donc
+    fader/vu-mètre dominant) : valeur de fader (`masterGain`) + niveau live + MUTE (`masterMute`)
+    + double vu-mètre stéréo avec fader intégré.
+  - **MUTE OVERRIDE a/b/c** (pastille groupe + M rouge / O orange, attachés à
+    `groupMuteA/B/C` / `groupOverrideA/B/C`).
+  - **LAYERS** (CH 1-16 / 17-32 / 33-48 / 49-64 — switch de banque).
+  (Avant : master en colonne séparée + panneau droit séparé ; fusionnés en une seule colonne.)
 
 Maquette de design de référence (HTML interactif, à jour de l'intention) :
 `design/mixme-console.html` (à ouvrir dans un navigateur).
@@ -361,7 +374,8 @@ le met PAS à jour (il reste périmé). **Toujours tuer le process AVANT de rebu
 ---
 
 ## 8. État d'avancement (console)
-**FAIT et validé** (155 tests dsp_tests verts, RT CONFORME à chaque couche, pluginval s10 SUCCESS) :
+**FAIT et validé** (dsp_tests verts : 94 cas Catch2 / ~170 k assertions, RT CONFORME à chaque
+couche, pluginval s10 SUCCESS) :
 - Ph1 `ConsoleEngine` (multi-canal synchrone) · Ph2 plugin `MixMe` (bus, params, state) ·
   Ph3 UI (LookAndFeel, strips, éditeur, layers, mirrors) ·
   Ph4a masters de groupe (MUTE OVERRIDE a/b/c) ·
@@ -379,12 +393,28 @@ le met PAS à jour (il reste périmé). **Toujours tuer le process AVANT de rebu
   `ON` par voie pilote `dnEnable` = OR des `dnOn`) · **Tranche** : trim horizontal + repère
   fantôme automix + lecture « AUTOMIX -X.X dB » · Simplification UI (top bar avec bouton OUT,
   suppression panneau gauche, panneau droit).
+- **Refonte UI** : colonne droite UNIQUE empilée (MASTER haut / OVERRIDE / LAYERS) ; page
+  Denoise = graphe d'atténuation défilant (plus de pavé de texte) ; Gate/Comp pilule ON ambre +
+  valeurs propres (`stringFromValue` sur les params continus ratio/attack/hold/release) ;
+  sélection de tranche fiable (labels transparents à la souris + clic sur tout le corps).
+- **Audit qualité pro multi-agents + corrections** (P1/P2/P3, validés ctest + RT-review +
+  pluginval s10) :
+  - **P1 anti-clic** : lissage par échantillon (one-pole linéaire) de trim/fader/pan/master +
+    rampe mute/solo/groupOverride + crossfade bypass EQ et toggle de-noise + lissage temporel
+    du gain de Wiener. Exactitude bit-exacte en régime établi (settle + amorçage 1er bloc).
+  - **P2 perf** : `dbToLin`/`linToDb` via `exp2`/`log2` (équivalents exacts, hot path ×64) ;
+    skip des bandes EQ à 0 dB (bit-exact transparent) ; mètre de-noise = 1 `log10`/trame.
+  - **P3 robustesse** : `reset m_specFifo` en `prepareToPlay` ; nb de voies publié via
+    `std::atomic<int>` mirror (fin data race UI/prepare) ; reclamp sélection si l'hôte réduit
+    les voies ; `jassert`/bornes du scratch master (défense API headless).
 
 **À FAIRE (suite Phase 4) :**
 - **Tests EQ rigoureux** pour les nouveaux étages (les ~7 tests EQ existants ont été ADAPTÉS
   pour compiler, pas durcis : à compléter — pentes 12 vs 24, LPF, bascule cloche/shelf LF/HF,
   LMF/HMF distincts).
-- **reset `m_specFifo`** dans `ConsoleProcessor::prepareToPlay` (cosmétique, signalé par l'audit RT).
+- **Optimisations différées de l'audit** : FFT de-noise en SIMD (radix-2 scalaire actuel) ;
+  court-circuit du DSP des voies inaudibles (écarté tel quel : risque sur les sommes de
+  gain-sharing en mode solo).
 - **Mute-groups (MUTES M1-8)** — assignation de voies à des groupes de mute (params + DSP + UI).
 - **Aux sends + bus aux** (monitoring/effets).
 - **Routing / Patch**.
