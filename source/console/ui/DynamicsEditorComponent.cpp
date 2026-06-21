@@ -244,7 +244,8 @@ void DynamicsEditorComponent::paint(juce::Graphics& g)
     // Bandeau de titre.
     auto top = getLocalBounds().reduced(8).removeFromTop(22);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorCream));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold));
+    static const juce::Font fontTitle (juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold);
+    g.setFont(fontTitle);
     // Point médian construit explicitement en UTF-8 (\xC2\xB7) pour éviter tout
     // problème d'encodage du littéral source (sinon « Â· » s'affiche).
     g.drawText("DYNAMICS  " + juce::String::fromUTF8("\xC2\xB7") + "  " + m_channelName,
@@ -274,7 +275,8 @@ void DynamicsEditorComponent::paintSection(juce::Graphics& g, juce::Rectangle<in
 
     auto title2 = r.reduced(12, 8).removeFromTop(20);
     g.setColour(accent);
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold));
+    static const juce::Font fontSection (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold);
+    g.setFont(fontSection);
     g.drawText(title, title2, juce::Justification::centredLeft);
 }
 
@@ -337,7 +339,8 @@ void DynamicsEditorComponent::paintGrMeter(juce::Graphics& g, juce::Rectangle<in
 
     auto cap = r.removeFromLeft(64);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::plain));
+    static const juce::Font fontGrCaption (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::plain);
+    g.setFont(fontGrCaption);
     g.drawText(caption, cap, juce::Justification::centredLeft);
 
     // Zone valeur dB à DROITE, séparée de la barre (sinon le texte est collé au
@@ -359,7 +362,8 @@ void DynamicsEditorComponent::paintGrMeter(juce::Graphics& g, juce::Rectangle<in
 
     // Valeur alignée à droite dans sa zone, avec une légère marge interne.
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorCream));
-    g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain));
+    static const juce::Font fontGrValue (juce::Font::getDefaultMonospacedFontName(), 10.0f, juce::Font::plain);
+    g.setFont(fontGrValue);
     g.drawText("-" + juce::String(grDb, 1) + " dB",
                valRect.withTrimmedRight(4), juce::Justification::centredRight);
 }

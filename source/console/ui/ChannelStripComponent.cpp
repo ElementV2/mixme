@@ -649,14 +649,16 @@ void ChannelStripComponent::paint(juce::Graphics& g)
     //          slider horizontal pleine largeur sur ligne 2
     {
         g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 7.5f, juce::Font::bold));
+        static const juce::Font fontTrimLabel (juce::Font::getDefaultSansSerifFontName(), 7.5f, juce::Font::bold);
+        g.setFont(fontTrimLabel);
         // Label "TRIM" aligné à gauche sur la première ligne du mini-bloc
         g.drawText("TRIM", l.margin, l.miniBlockY, 28, 10,
                    juce::Justification::centredLeft, false);
 
         // Mini-repères aux extrémités du slider (sous le slider, côtés gauche/droit)
         g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-        g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 6.0f, juce::Font::plain));
+        static const juce::Font fontTrimTick (juce::Font::getDefaultMonospacedFontName(), 6.0f, juce::Font::plain);
+        g.setFont(fontTrimTick);
         const int sliderBottom = l.gaugeY + l.gaugeH + 1;
         if (sliderBottom + 7 <= l.miniBlockY + l.miniBlockH)
         {
@@ -673,7 +675,8 @@ void ChannelStripComponent::paint(juce::Graphics& g)
     if (l.automixLabelH > 0)
     {
         g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 6.5f, juce::Font::plain));
+        static const juce::Font fontAutomix (juce::Font::getDefaultSansSerifFontName(), 6.5f, juce::Font::plain);
+        g.setFont(fontAutomix);
         g.drawText("AUTOMIX", l.margin, l.automixLabelY - 8,
                    l.w - l.margin * 2, 8,
                    juce::Justification::centred, false);

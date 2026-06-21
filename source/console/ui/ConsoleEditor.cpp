@@ -74,7 +74,7 @@ ConsoleEditor::ConsoleEditor(ConsoleAudioProcessor& processor)
                               processor.getAPVTS(), kMasterMute, m_masterMuteBtn);
 
     // MODE DE SORTIE MIX / STEMS : toggle attaché à kMixOut. Le texte du bouton est
-    // mis à jour sur changement d'état (et au timer) pour rester lisible.
+    // mis à jour sur changement d'état (onStateChange de l'attachment) pour rester lisible.
     m_outModeAttach = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
                           processor.getAPVTS(), kMixOut, m_outModeBtn);
 
@@ -834,6 +834,11 @@ void ConsoleEditor::timerCallback()
                 if (m_strips[i])
                     m_strips[i]->setInactive((m_layerOffset + i) >= numActive);
             resized();
+
+            // Si la voie sélectionnée est désormais hors plage, ramener la sélection
+            // (+ highlight + rebind des éditeurs) sur la dernière voie active.
+            if (m_selectedChannel >= numActive)
+                selectChannel(juce::jmax(0, numActive - 1));
         }
 
         int mask = 0;

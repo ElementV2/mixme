@@ -1,6 +1,7 @@
 #include "ConsoleEngine.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 
 namespace mixme::dsp {
@@ -431,6 +432,13 @@ void ConsoleEngine::setGroupOverride(int g, bool on) noexcept
 void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSamples,
                                  float* masterL, float* masterR) noexcept
 {
+    // Contrat : numSamples <= maxBlock préparé (les scratch master/factor sont
+    // dimensionnés à m_maxBlock). En prod le Processor garde cette borne (nS == nMix).
+    // assert documente le contrat en debug ; le code reste sûr en release car tous
+    // les accès au scratch master sont bornés à nMix (P3.3). DSP core = headless
+    // (pas de JUCE) -> on utilise assert() de <cassert>, pas jassert.
+    assert(numSamples <= m_maxBlock);
+
     const int nCh = std::clamp(numCh, 0, m_numChannels);
     const int nS  = (numSamples < 0) ? 0 : numSamples;
 
@@ -889,8 +897,14 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
                 sumSqL += static_cast<double>(preL) * static_cast<double>(preL);
                 sumSqR += static_cast<double>(preR) * static_cast<double>(preR);
 
-                mL[i] += outL * panLl + outR * panRl;
-                mR[i] += outL * panLr + outR * panRr;
+                // Accumulation du mix master : bornée à nMix (taille du scratch). En
+                // prod nS <= m_maxBlock -> nMix == nS -> bit-exact (P3.3). Les écritures
+                // dans dL/dR (channelData, dimensionné à nS) restent, elles, à nS.
+                if (i < nMix)
+                {
+                    mL[i] += outL * panLl + outR * panRl;
+                    mR[i] += outL * panLr + outR * panRr;
+                }
             }
 
             if (badL) resetChannelState(ch);
@@ -943,8 +957,13 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
 
             // Mix master (somme pannée, master DÉJÀ appliqué dans out) : accumulé
             // TOUJOURS (bus master de l'hôte OU scratch de mesure) -> mètre master.
-            mL[i] += out * panL;
-            mR[i] += out * panR;
+            // Borné à nMix (taille du scratch). En prod nS <= m_maxBlock -> nMix == nS
+            // -> bit-exact (P3.3). L'écriture data[i] (channelData sizé à nS) reste à nS.
+            if (i < nMix)
+            {
+                mL[i] += out * panL;
+                mR[i] += out * panR;
+            }
         }
 
         if (chanBad)
@@ -960,7 +979,9 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     //   out -> on ne ré-applique pas. Calculé TOUJOURS (mL/mR = bus master de
     //   l'hôte si routé, sinon scratch) -> le mètre master affiche le niveau du mix
     //   global et suit le fader/mute master, même sans bus master routé. ────────
-    for (int i = 0; i < nS; ++i)
+    // Lecture bornée à nMix (taille du scratch). En prod nS <= m_maxBlock -> nMix == nS
+    // -> somme et division identiques (bit-exact, P3.3). La normalisation reste /nS.
+    for (int i = 0; i < nMix; ++i)
     {
         const float l = mL[i];
         const float r = mR[i];

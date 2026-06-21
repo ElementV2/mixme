@@ -769,7 +769,8 @@ void EqEditorComponent::paint(juce::Graphics& g)
         g.setColour(juce::Colour(ConsoleLookAndFeel::kColorFrameLine));
         g.drawLine(hb.getX() + 6.0f, hb.getBottom(),
                    hb.getRight() - 6.0f, hb.getBottom(), 1.0f);
-        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 15.0f, juce::Font::bold));
+        static const juce::Font fontHeader (juce::Font::getDefaultSansSerifFontName(), 15.0f, juce::Font::bold);
+        g.setFont(fontHeader);
         g.setColour(juce::Colour(0xFFCFE9BF));
         g.drawText(m_channelName,
                    m_headerBounds.getX() + 10, m_headerBounds.getY(),
@@ -815,7 +816,8 @@ void EqEditorComponent::paint(juce::Graphics& g)
 void EqEditorComponent::paintGridAndAxes(juce::Graphics& g) const
 {
     const auto pb = m_plotBounds.toFloat();
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::plain));
+    static const juce::Font fontAxis (juce::Font::getDefaultSansSerifFontName(), 9.0f, juce::Font::plain);
+    g.setFont(fontAxis);
 
     // Grille fréquences
     static const float kFreqMarkers[] = { 20.0f, 50.0f, 100.0f, 200.0f, 500.0f,
@@ -994,8 +996,9 @@ void EqEditorComponent::paintNodes(juce::Graphics& g) const
 
         // Label dans la boule
         g.setColour(juce::Colour(0xFFFFFFFF));
-        g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(),
-                             isDragging ? 8.0f : 7.5f, juce::Font::bold));
+        static const juce::Font fontNodeNormal (juce::Font::getDefaultSansSerifFontName(), 7.5f, juce::Font::bold);
+        static const juce::Font fontNodeDrag   (juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::bold);
+        g.setFont(isDragging ? fontNodeDrag : fontNodeNormal);
         g.drawText(kBandLabels[i],
                    static_cast<int>(nx - r), static_cast<int>(ny - r),
                    static_cast<int>(r * 2.0f), static_cast<int>(r * 2.0f),
@@ -1036,7 +1039,8 @@ void EqEditorComponent::paintSlidersZone(juce::Graphics& g) const
     drawSep(m_lblLpf);
 
     // Petits readouts de valeur sous chaque slider
-    g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 8.0f, juce::Font::plain));
+    static const juce::Font fontSliderVal (juce::Font::getDefaultMonospacedFontName(), 8.0f, juce::Font::plain);
+    g.setFont(fontSliderVal);
     g.setColour(juce::Colour(0xFF7A9A68));
 
     auto drawVal = [&](const juce::Slider& s, bool isFreq, bool isQ)
@@ -1087,8 +1091,12 @@ void EqEditorComponent::paintReadout(juce::Graphics& g) const
     constexpr int rw = 220, rh = 20;
     int rx = static_cast<int>(nx - rw / 2);
     int ry = static_cast<int>(ny - 34);
-    rx = juce::jlimit(m_plotBounds.getX(), m_plotBounds.getRight() - rw, rx);
-    ry = juce::jlimit(m_plotBounds.getY() + 2, m_plotBounds.getBottom() - rh - 2, ry);
+    // Défensif : si le graphe est plus étroit que rw (ou plus court que rh),
+    // la borne haute pourrait être inférieure à la borne basse → jmax protège.
+    const int hiX = juce::jmax(m_plotBounds.getX(), m_plotBounds.getRight() - rw);
+    rx = juce::jlimit(m_plotBounds.getX(), hiX, rx);
+    const int hiY = juce::jmax(m_plotBounds.getY() + 2, m_plotBounds.getBottom() - rh - 2);
+    ry = juce::jlimit(m_plotBounds.getY() + 2, hiY, ry);
 
     g.setColour(juce::Colour(0xCC0D1A0D));
     g.fillRoundedRectangle(static_cast<float>(rx), static_cast<float>(ry),
@@ -1097,7 +1105,8 @@ void EqEditorComponent::paintReadout(juce::Graphics& g) const
     g.drawRoundedRectangle(static_cast<float>(rx), static_cast<float>(ry),
                            static_cast<float>(rw), static_cast<float>(rh), 4.0f, 1.0f);
     g.setColour(juce::Colour(0xFFE8F5D8));
-    g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::plain));
+    static const juce::Font fontReadout (juce::Font::getDefaultMonospacedFontName(), 11.0f, juce::Font::plain);
+    g.setFont(fontReadout);
     g.drawText(readout, rx + 6, ry, rw - 8, rh, juce::Justification::centredLeft, false);
 }
 

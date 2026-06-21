@@ -123,9 +123,12 @@ public:
     }
 
     // Nombre de voies préparées dans le moteur (= bus principal clampé).
+    // Lit le MIRROR ATOMIQUE (publié en fin de prepareToPlay, hors RT) au lieu
+    // d'appeler m_engine.getNumChannels() (int NON atomique écrit par prepareToPlay)
+    // -> plus de data race UI/audio-prepare (P3.2). Signature inchangée.
     [[nodiscard]] int getConsoleNumChannels() const noexcept
     {
-        return m_engine.getNumChannels();
+        return m_numChannelsMirror.load(std::memory_order_relaxed);
     }
 
     // ── Analyseur de spectre de la VOIE SÉLECTIONNÉE (UI Phase 4b-3) ─────────
@@ -302,6 +305,11 @@ private:
     std::array<std::atomic<int>,   kNumGroups> m_nomCount    {};
     std::atomic<float> m_masterMeterDb { -100.0f };
     std::atomic<bool>  m_anySolo       { false };
+
+    // Mirror atomique du nombre de voies actives du moteur (publié en fin de
+    // prepareToPlay, HORS RT ; lu par getConsoleNumChannels() depuis l'UI). Évite
+    // de lire le membre int non-atomique du moteur depuis le thread UI (P3.2).
+    std::atomic<int>   m_numChannelsMirror { 0 };
 
     // ── Analyseur de spectre (voie sélectionnée -> FIFO lock-free) ───────────
     // Taille du FIFO (échantillons). Couvre largement une fenêtre FFT 8192 +

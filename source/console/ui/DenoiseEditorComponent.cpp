@@ -163,7 +163,8 @@ void DenoiseEditorComponent::paint(juce::Graphics& g)
     // Bandeau de titre.
     auto top = getLocalBounds().reduced(8).removeFromTop(22);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorCream));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold));
+    static const juce::Font fontTitle (juce::Font::getDefaultSansSerifFontName(), 14.0f, juce::Font::bold);
+    g.setFont(fontTitle);
     g.drawText("DE-NOISE  " + juce::String::fromUTF8("\xC2\xB7") + "  " + m_channelName,
                top, juce::Justification::centredLeft);
 
@@ -177,7 +178,8 @@ void DenoiseEditorComponent::paint(juce::Graphics& g)
     auto legend = m_panelArea.reduced(14);
     legend = legend.removeFromBottom(18);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::plain));
+    static const juce::Font fontLegend (juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::plain);
+    g.setFont(fontLegend);
     g.drawText("Estimation de bruit automatique (minimum statistics) — pas de Learn."
                "   Stereo : LINK sur la tranche (page Mixme).",
                legend, juce::Justification::centredLeft);
@@ -194,7 +196,8 @@ void DenoiseEditorComponent::paintPanel(juce::Graphics& g, juce::Rectangle<int> 
 
     auto title = r.reduced(14, 10).removeFromTop(20);
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorGreenBright));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold));
+    static const juce::Font fontPanelTitle (juce::Font::getDefaultSansSerifFontName(), 12.0f, juce::Font::bold);
+    g.setFont(fontPanelTitle);
     g.drawText("VOICE DE-NOISE", title, juce::Justification::centredLeft);
 }
 
@@ -218,7 +221,8 @@ void DenoiseEditorComponent::paintAttenuationGraph(juce::Graphics& g, juce::Rect
     const auto plot = rf.reduced(8.0f);
 
     // Lignes de repère horizontales (0 / 12 / 24 / 36 / 48 dB).
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::plain));
+    static const juce::Font fontGridLabel (juce::Font::getDefaultSansSerifFontName(), 8.0f, juce::Font::plain);
+    g.setFont(fontGridLabel);
     for (int db = 0; db <= static_cast<int>(kGrMaxDb); db += 12)
     {
         const float t = static_cast<float>(db) / kGrMaxDb;
@@ -258,12 +262,14 @@ void DenoiseEditorComponent::paintAttenuationGraph(juce::Graphics& g, juce::Rect
 
     // Libellé + valeur courante (coin haut).
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorInkSoft));
-    g.setFont(juce::Font(juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::plain));
+    static const juce::Font fontGraphLabel (juce::Font::getDefaultSansSerifFontName(), 9.5f, juce::Font::plain);
+    g.setFont(fontGraphLabel);
     g.drawText("ATTENUATION", r.reduced(10, 6).removeFromTop(14),
                juce::Justification::topLeft);
 
     g.setColour(juce::Colour(ConsoleLookAndFeel::kColorGreenBright));
-    g.setFont(juce::Font(juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::bold));
+    static const juce::Font fontGrValue (juce::Font::getDefaultMonospacedFontName(), 13.0f, juce::Font::bold);
+    g.setFont(fontGrValue);
     g.drawText("-" + juce::String(m_grDb, 1) + " dB",
                r.reduced(12, 6).removeFromTop(16), juce::Justification::topRight);
 }

@@ -196,6 +196,17 @@ void ConsoleAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
     const bool dnOn = (m_pDnEnable != nullptr) && (m_pDnEnable->load() > 0.5f);
     m_engine.setDenoiseEnabled(dnOn);
     setLatencySamples(dnOn ? mixme::dsp::VoiceDenoiser::kLatencySamples : 0);
+
+    // Publie le nombre de voies actives vers le mirror atomique lu par l'UI
+    // (getConsoleNumChannels) -> plus de lecture du membre int non-atomique du
+    // moteur depuis le thread UI (P3.2). HORS RT : audio suspendu par l'hôte ici.
+    m_numChannelsMirror.store(m_numEngineChannels, std::memory_order_relaxed);
+
+    // Reset du FIFO spectre (P3.1) : purge les indices read/write pour ne pas
+    // laisser l'analyseur lire des échantillons périmés (ancienne voie / SR) après
+    // un changement de config. HORS RT (audio suspendu) -> AbstractFifo::reset()
+    // n'est jamais appelé depuis l'audio thread. À la toute fin de prepareToPlay.
+    m_specFifo.reset();
 }
 
 void ConsoleAudioProcessor::releaseResources()
@@ -388,6 +399,11 @@ void ConsoleAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer,
     // ── Construire le tableau de pointeurs canaux (garde nullptr) ────────────
     // ConsoleEngine exige channelData[c] != nullptr pour c < numCh. getWritePointer
     // d'un canal valide est toujours non-nul ; on garde quand même par sécurité.
+    // INVARIANT (P3.4) : seules les entrées [0, validCh) de m_chanPtrs sont
+    // (re)mises à jour ce bloc et sont valides. Les entrées [validCh, kMaxCh)
+    // peuvent contenir des pointeurs PÉRIMÉS (bloc précédent, autre taille de bus) :
+    // NE JAMAIS les lire. Les deux seuls lecteurs (m_engine.processBlock et
+    // pushSpectrumSamples) sont bornés à validCh -> respectent l'invariant.
     int validCh = 0;
     for (int ch = 0; ch < numCh; ++ch)
     {
