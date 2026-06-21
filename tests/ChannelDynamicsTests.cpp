@@ -270,13 +270,20 @@ TEST_CASE("ConsoleEngine: master = gain de sortie global (baisse le son + mètre
     eng.setGroup(0, ConsoleEngine::kNoGroup);
 
     struct R { float outRms; float chanMeterDb; float masterDb; };
+    // Le facteur master est désormais LISSÉ par échantillon (anti-clic P1.1) : un
+    // changement de masterDb/mute s'étale sur ~12 ms. On laisse donc le lisseur
+    // CONVERGER (quelques blocs) avant de mesurer -> on vérifie le gain master en
+    // RÉGIME ÉTABLI (l'attendu -12 dB ≈ ×0.251 reste exact une fois convergé).
     auto run = [&](float masterDb, bool mute) -> R {
         eng.setMasterDb(masterDb);
         eng.setMasterMute(mute);
         std::vector<float> buf(256);
-        for (int i = 0; i < 256; ++i) buf[static_cast<size_t>(i)] = 0.5f * std::sin(0.05f * i);
         float* d[1] = { buf.data() };
-        eng.processBlock(d, 1, 256, nullptr, nullptr);   // PAS de bus master
+        for (int b = 0; b < 20; ++b)   // convergence du lisseur master (~12 ms << 20 blocs)
+        {
+            for (int i = 0; i < 256; ++i) buf[static_cast<size_t>(i)] = 0.5f * std::sin(0.05f * i);
+            eng.processBlock(d, 1, 256, nullptr, nullptr);   // PAS de bus master
+        }
         double e = 0.0; for (float x : buf) e += static_cast<double>(x) * x;
         return { std::sqrt(static_cast<float>(e / 256.0)),
                  eng.getChannelLevelDb(0), eng.getMasterLevelDb() };

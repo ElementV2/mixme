@@ -32,6 +32,7 @@ void VoiceDenoiser::prepare(double sampleRate) noexcept
     m_minStore.assign(static_cast<size_t>(kBins), 0.0f);
     m_gPrev.assign   (static_cast<size_t>(kBins), 1.0f);
     m_postPrev.assign(static_cast<size_t>(kBins), 1.0f);
+    m_gApplied.assign(static_cast<size_t>(kBins), 1.0f);
 
     // Fenêtre SINUS (sqrt-Hann) : analyse ET synthèse -> Σ w² = 1 au recouvrement 50 %.
     for (int n = 0; n < kN; ++n)
@@ -58,6 +59,7 @@ void VoiceDenoiser::reset() noexcept
 
     std::fill(m_gPrev.begin(),    m_gPrev.end(),    1.0f);
     std::fill(m_postPrev.begin(), m_postPrev.end(), 1.0f);
+    std::fill(m_gApplied.begin(), m_gApplied.end(), 1.0f);
 
     // Estimateur de bruit : repart « non chauffé » (les premières trames le seedent).
     std::fill(m_noisePow.begin(), m_noisePow.end(), 0.0f);
@@ -68,6 +70,9 @@ void VoiceDenoiser::reset() noexcept
     m_framesSeen = 0;
 
     m_avgReductionDb = 0.0f;
+
+    // Crossfade on/off snappé à l'état courant (pas de rampe au démarrage).
+    m_wetMix = m_on ? 1.0f : 0.0f;
 }
 
 void VoiceDenoiser::recomputeDerived() noexcept
@@ -77,6 +82,13 @@ void VoiceDenoiser::recomputeDerived() noexcept
     const float s = std::clamp(m_smoothing, 0.0f, 1.0f);
     m_alpha = 0.90f + 0.095f * s;
     m_freqSmooth = (s > 0.25f);
+    // Lissage TEMPOREL du gain APPLIQUÉ par bin (P1.4) : g = β·gApplied_prev +
+    // (1−β)·g. β croît avec `smoothing`. À smoothing bas (β petit) l'attaque
+    // reste vive ; à smoothing haut (β→0.6) le gain par bin varie lentement d'une
+    // trame à l'autre -> moins de scintillement/musical noise. Borné < 1 pour
+    // garantir la convergence (jamais figé) ; n'altère PAS la reconstruction WOLA
+    // (le gain reste dans [gainFloor, 1], la fenêtre de synthèse est inchangée).
+    m_gainBeta = 0.6f * s;
 }
 
 void VoiceDenoiser::setParams(float thresholdDb, float reductionDb,
@@ -149,8 +161,18 @@ void VoiceDenoiser::processFrame() noexcept
         }
     }
 
-    if (m_on)
+    // Crossfade on/off (P1.3) : cible 1 (on) / 0 (off), rampé par trame. On
+    // continue de traiter tant que wetMix n'est pas retombé à 0 -> extinction
+    // PROGRESSIVE du masque (pas de saut d'enveloppe). Une fois à 0 et off, on
+    // saute le chemin FFT (identité exacte = entrée retardée).
+    const float wetTarget = m_on ? 1.0f : 0.0f;
+    m_wetMix += kEngageStep * (wetTarget - m_wetMix);
+    if (m_wetMix < 1.0e-4f && !m_on) m_wetMix = 0.0f;     // settle exact -> bypass
+    const bool processSpectral = (m_on || m_wetMix > 0.0f);
+
+    if (processSpectral)
     {
+        const float wet = m_wetMix;
         m_fft.transform(m_re.data(), m_im.data(), false);
         if (stereo)
             m_fft.transform(m_reR.data(), m_imR.data(), false);
@@ -236,6 +258,37 @@ void VoiceDenoiser::processFrame() noexcept
             }
         }
 
+        // Lissage TEMPOREL du gain APPLIQUÉ par bin (P1.4) : one-pole inter-trames
+        // g = β·gApplied_prev + (1−β)·g. Réduit le scintillement/musical noise
+        // résiduel à smoothing bas, sans toucher à la reconstruction WOLA (le gain
+        // reste borné et la fenêtre de synthèse est inchangée).
+        if (m_gainBeta > 0.0f)
+        {
+            for (int k = 0; k < kBins; ++k)
+            {
+                const size_t ki = static_cast<size_t>(k);
+                const float g = m_gainBeta * m_gApplied[ki] + (1.0f - m_gainBeta) * m_gain[ki];
+                m_gain[ki]     = g;
+                m_gApplied[ki] = g;
+            }
+        }
+        else
+        {
+            for (int k = 0; k < kBins; ++k)
+                m_gApplied[static_cast<size_t>(k)] = m_gain[static_cast<size_t>(k)];
+        }
+
+        // Crossfade vers l'identité (P1.3) : gain_eff = wet·g + (1−wet)·1.
+        // wet==1 -> masque plein ; wet→0 (extinction) -> gain→1 (identité).
+        if (wet < 1.0f)
+        {
+            for (int k = 0; k < kBins; ++k)
+            {
+                const size_t ki = static_cast<size_t>(k);
+                m_gain[ki] = wet * m_gain[ki] + (1.0f - wet);
+            }
+        }
+
         // Symétrise le gain (spectre hermitien) et applique au L (et au R en lié).
         for (int k = 1; k < kBins - 1; ++k)
             m_gain[static_cast<size_t>(kN - k)] = m_gain[static_cast<size_t>(k)];
@@ -262,7 +315,8 @@ void VoiceDenoiser::processFrame() noexcept
     else
     {
         m_avgReductionDb = 0.0f;
-        // !m_on : m_re/m_reR contiennent déjà le frame fenêtré en analyse -> identité.
+        // off ET crossfade éteint (wetMix==0) : m_re/m_reR contiennent déjà le
+        // frame fenêtré en analyse -> identité exacte (entrée retardée).
     }
 
     // Fenêtre de SYNTHÈSE + overlap-add (L et R en lié).

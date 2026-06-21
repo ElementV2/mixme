@@ -93,6 +93,26 @@ public:
     /// Q du HPF/LPF 12 dB/oct : Butterworth 2e ordre (réponse plate, pas de bosse).
     static constexpr float kHpfQ = 0.70710678f;
 
+    // ── Constantes de temps des lissages ANTI-CLIC (domaine LINÉAIRE) ─────────
+    // Tous les gains/facteurs autrefois constants par bloc (trim, facteur de
+    // canal fader×mute×solo×override, pan, master) sont désormais lissés PAR
+    // ÉCHANTILLON par un one-pole linéaire dédié (membre, pré-alloué). Le lissage
+    // est en domaine LINÉAIRE (pas dB) : un facteur 0 (mute) doit pouvoir être
+    // atteint sans -inf. Le coefficient un-pôle vaut onePoleCoef(tauMs, sr) ;
+    // l'état converge EXACTEMENT vers la cible et y reste (exactitude en régime
+    // établi : sortie bit-identique à l'ancienne dès convergence).
+    //
+    /// τ du trim / fader / pan / master : ~12 ms. Assez court pour suivre un geste
+    /// utilisateur sans audible « retard », assez long pour étaler un saut de gain
+    /// sur ~500 échantillons @48k → plus de zipper/clic.
+    static constexpr float kSmoothGainMs = 12.0f;
+    /// τ des coupures mute / solo / groupMute / groupOverride : ~7 ms. Une coupure
+    /// 0↔1 sèche fait un pop franc ; 7 ms l'étale (~340 éch @48k) tout en restant
+    /// perceptivement « instantané ». Fusionné dans le facteur de canal.
+    static constexpr float kSmoothCutMs = 7.0f;
+    /// τ du crossfade bypass↔EQ (setEqOn) : ~7 ms. out = mix·wet + (1−mix)·dry.
+    static constexpr float kSmoothEqXfadeMs = 7.0f;
+
     /// Paire de Q pour une cascade Butterworth 4e ordre (24 dB/oct). Les facteurs de
     /// qualité des deux sections d'un Butterworth ordre 4 : 1/(2·cos(π·(2k+1)/8)) pour
     /// k=0,1 -> 0.54120 et 1.30656. Produit une réponse globale maximalement plate.
@@ -311,6 +331,42 @@ public:
     }
 
 private:
+    /// Lisseur un-pôle LINÉAIRE anti-clic (RT-safe, sans alloc). État `current`
+    /// rampé vers `target` par `coef = onePoleCoef(tauMs, sr)`. Travaille en
+    /// domaine linéaire (≠ GainSmoother qui lisse en dB) : un target de 0.0
+    /// (mute/cut) est atteignable sans -inf. Convergence EXACTE : quand
+    /// |current−target| est négligeable, snap(target) garantit l'égalité au bit
+    /// près (exactitude en régime établi). `snap()` initialise current=target
+    /// (pas de rampe : utilisé en reset/prepare).
+    struct LinearSmoother
+    {
+        float current { 0.0f };
+        float coef    { 1.0f };
+
+        void setCoef(float c) noexcept { coef = c; }
+        void snap(float v) noexcept { current = v; }
+
+        /// Seuil de « settle » : sous cette distance à la cible, on COLLE à la
+        /// cible (current = target). Garantit l'EXACTITUDE en régime établi :
+        /// - target == 0 (mute/solo/cut) -> sortie EXACTEMENT 0 une fois convergé
+        ///   (les tests exigent `== 0.0f` au bit près) ;
+        /// - cible quelconque -> convergence finie et stable (pas d'asymptote
+        ///   résiduelle qui empêcherait l'égalité bit-à-bit attendue).
+        /// 1e-7 ≈ −140 dB : très en dessous de tout signal utile, donc inaudible,
+        /// et atteint en quelques τ -> la rampe anti-clic reste pleinement étalée.
+        static constexpr float kSettleEps = 1.0e-7f;
+
+        /// Avance d'un échantillon vers `target` et retourne la valeur lissée.
+        [[nodiscard]] float process(float target) noexcept
+        {
+            current += coef * (target - current);
+            const float d = current - target;
+            if (d < kSettleEps && d > -kSettleEps)
+                current = target;   // settle exact (anti-asymptote, voir kSettleEps)
+            return current;
+        }
+    };
+
     /// EQ PRO d'une voie : cascade HPF -> LF -> LMF -> HMF -> HF -> LPF, jusqu'à 8
     /// biquads (HPF×2, LF, LMF, HMF, HF, LPF×2) + paramètres mémorisés. Pré-alloué
     /// (membre de Channel) -> zéro alloc. Les setters posent `dirty` (sur changement
@@ -397,6 +453,15 @@ private:
         // Travail intra-bloc (rempli en début de processBlock, borné, pas d'alloc).
         float weightedPower { 0.0f };          ///< wp_i du bloc courant (puissance)
 
+        // ── Lisseurs anti-clic LINÉAIRES par voie (P1.1/P1.2/P1.3) ────────────
+        // Évitent les sauts secs (zipper/pop) sur les gains autrefois constants
+        // par bloc. Initialisés à leur cible en reset (pas de rampe au démarrage).
+        LinearSmoother trimSmoother;  ///< trim linéaire (étape 1a)
+        LinearSmoother chanSmoother;  ///< fader×mute×solo×groupOverride (étape 5)
+        LinearSmoother panLSmoother;  ///< pan gauche equal-power (étape 5)
+        LinearSmoother panRSmoother;  ///< pan droite equal-power (étape 5)
+        LinearSmoother eqMixSmoother; ///< crossfade dry↔wet EQ (0=dry,1=wet)
+
         ChannelEq     eq;                      ///< EQ 6 étages par voie (PHASE 4b)
         VoiceDenoiser voice;             ///< voice de-noise STFT (PHASE 4d)
         ChannelDynamics  dynamics;             ///< gate + compresseur
@@ -441,7 +506,18 @@ private:
     float m_masterDb    {  0.0f };
     bool  m_masterMute  { false };
 
+    /// Lisseur anti-clic du facteur master (un seul pour tout le moteur, appliqué
+    /// de façon COHÉRENTE à L/R et à chaque voie/paire). Linéaire : mute->0 sans -inf.
+    LinearSmoother m_masterSmoother;
+
     bool  m_denoiseEnabled { false };  ///< true = voice de-noise actif (latence)
+
+    /// Amorçage anti-clic : false après prepare()/reset(). Au PREMIER processBlock
+    /// qui suit, tous les lisseurs anti-clic sont SNAPPÉS à leur cible (config
+    /// statique posée avant le démarrage audio -> AUCUNE rampe au 1er bloc, sortie
+    /// exacte immédiate). Les rampes n'apparaissent donc QUE sur un changement de
+    /// paramètre EN COURS de lecture (le vrai cas « clic » à éliminer).
+    bool  m_primed { false };
 
     // États de lecture mis à jour par bloc.
     bool  m_anySolo        { false };
@@ -460,6 +536,13 @@ private:
     // prepare() (taille maxBlock). Jamais (ré)alloué en RT.
     std::vector<float> m_masterScratchL;
     std::vector<float> m_masterScratchR;
+
+    // Facteur master lissé pré-calculé UNE fois par bloc (m_masterSmoother avancé
+    // exactement nS fois), puis indexé par chaque voie/paire à l'étape 5 -> le
+    // master avance de façon cohérente et identique pour toutes les voies (sinon
+    // un avancement par voie le ferait converger nCh× trop vite). Alloué en
+    // prepare (taille maxBlock), jamais (ré)alloué en RT.
+    std::vector<float> m_masterFactorScratch;
 };
 
 } // namespace mixme::dsp

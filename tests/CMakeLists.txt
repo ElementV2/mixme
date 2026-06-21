@@ -41,6 +41,7 @@ add_executable(dsp_tests
     ConsoleEngineTests.cpp
     ChannelDynamicsTests.cpp
     VoiceDenoiserTests.cpp
+    AntiClickTests.cpp
     StressLongRunTests.cpp
     ${MIXME_DSP_SOURCES}
 )

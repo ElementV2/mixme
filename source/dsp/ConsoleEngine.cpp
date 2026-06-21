@@ -48,9 +48,27 @@ void ConsoleEngine::prepare(double sampleRate, int maxBlockSize, int numChannels
         ch.dynamics.prepare(sampleRate);
     }
 
+    // ── Lisseurs anti-clic LINÉAIRES (P1.1/P1.2/P1.3) : coefficients un-pôle ──
+    // Constantes de temps FIXES (indépendantes de attack/release de l'automix),
+    // calculées à partir du sampleRate. Recalculées ici à chaque prepare (SR peut
+    // changer). Les valeurs courantes sont snappées à leur cible dans reset().
+    const float gainCoef = onePoleCoef(kSmoothGainMs,    m_sampleRate);
+    const float cutCoef  = onePoleCoef(kSmoothCutMs,     m_sampleRate);
+    const float xfCoef   = onePoleCoef(kSmoothEqXfadeMs, m_sampleRate);
+    for (auto& ch : m_channels)
+    {
+        ch.trimSmoother.setCoef(gainCoef);
+        ch.chanSmoother.setCoef(cutCoef);   // fader+mute+solo+override fusionnés
+        ch.panLSmoother.setCoef(gainCoef);
+        ch.panRSmoother.setCoef(gainCoef);
+        ch.eqMixSmoother.setCoef(xfCoef);
+    }
+    m_masterSmoother.setCoef(gainCoef);
+
     // Scratch master (mètre quand le bus master n'est pas routé). Alloué ici.
     m_masterScratchL.assign(static_cast<size_t>(m_maxBlock), 0.0f);
     m_masterScratchR.assign(static_cast<size_t>(m_maxBlock), 0.0f);
+    m_masterFactorScratch.assign(static_cast<size_t>(m_maxBlock), 0.0f);
 
     reset();
 }
@@ -75,6 +93,26 @@ void ConsoleEngine::resetChannelState(Channel& ch) noexcept
 
     ch.voice.reset();
     ch.dynamics.reset();
+
+    // ── Lisseurs anti-clic : SNAP à la cible courante (pas de rampe au démarrage)
+    // P1.1/P1.2/P1.3 : on initialise current = target pour que le premier bloc
+    // après reset/prepare soit EXACT (non-régression). Les cibles sont calculées
+    // à partir des paramètres stockés de la voie. Les facteurs contextuels au
+    // niveau moteur (solo global, override de groupe) ne sont pas connus ici :
+    // au reset l'état console est neutre (pas de solo/override) ou redeviendra
+    // exact en quelques ms si ce n'est pas le cas (cas anti-NaN, rare).
+    const float groupMuted = (ch.group >= 0 && ch.group < kNumGroups
+                              && m_groupMute[static_cast<size_t>(ch.group)]) ? 1.0f : 0.0f;
+    const float muteFactor = (ch.mode == ChannelMode::Mute || ch.mute || groupMuted != 0.0f)
+                                 ? 0.0f : 1.0f;
+    ch.trimSmoother.snap(dbToLin(ch.trimDb));
+    ch.chanSmoother.snap(dbToLin(ch.faderDb) * muteFactor);
+    {
+        const float theta = (ch.pan + 1.0f) * 0.25f * 3.14159265358979323846f;
+        ch.panLSmoother.snap(std::cos(theta));
+        ch.panRSmoother.snap(std::sin(theta));
+    }
+    ch.eqMixSmoother.snap(ch.eq.on ? 1.0f : 0.0f);
 }
 
 void ConsoleEngine::reset() noexcept
@@ -90,6 +128,13 @@ void ConsoleEngine::reset() noexcept
 
     m_anySolo       = false;
     m_masterLevelDb = -300.0f;
+
+    // Master smoother : snap à la cible (mute->0, sinon dbToLin(masterDb)).
+    m_masterSmoother.snap(m_masterMute ? 0.0f : dbToLin(m_masterDb));
+
+    // Force le ré-amorçage des lisseurs anti-clic au prochain processBlock (les
+    // cibles définitives dépendent de params posés APRÈS reset par l'hôte/test).
+    m_primed = false;
 }
 
 void ConsoleEngine::setTimes(float attackMs, float releaseMs) noexcept
@@ -456,6 +501,40 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         }
     }
 
+    // ── Amorçage anti-clic (1er bloc après prepare/reset) ────────────────────
+    // Snap tous les lisseurs à leur cible pour que la config STATIQUE posée avant
+    // le démarrage audio ne produise AUCUNE rampe (sortie exacte dès le 1er bloc,
+    // non-régression). Les rampes anti-clic n'apparaissent qu'aux changements
+    // de paramètre EN COURS de lecture. Les cibles ici sont identiques à celles
+    // calculées plus bas (mêmes formules), évaluées avec l'état console courant.
+    if (!m_primed)
+    {
+        bool anyGroupOverridePrime = false;
+        for (int g = 0; g < kNumGroups; ++g)
+            if (m_groupOverride[static_cast<size_t>(g)]) { anyGroupOverridePrime = true; break; }
+
+        for (int c = 0; c < nCh; ++c)
+        {
+            Channel& ch = m_channels[static_cast<size_t>(c)];
+            const bool groupValid = (ch.group >= 0 && ch.group < kNumGroups);
+            const bool groupMuted = groupValid && m_groupMute[static_cast<size_t>(ch.group)];
+            const float muteFactor = (ch.mode == ChannelMode::Mute || ch.mute || groupMuted)
+                                         ? 0.0f : 1.0f;
+            const float soloFactor = (m_anySolo && !ch.solo) ? 0.0f : 1.0f;
+            const bool inOverrideGroup = groupValid && m_groupOverride[static_cast<size_t>(ch.group)];
+            const float grpOvr = (anyGroupOverridePrime && !inOverrideGroup) ? 0.0f : 1.0f;
+
+            ch.trimSmoother.snap(dbToLin(ch.trimDb));
+            ch.chanSmoother.snap(dbToLin(ch.faderDb) * muteFactor * soloFactor * grpOvr);
+            const float theta = (ch.pan + 1.0f) * 0.25f * 3.14159265358979323846f;
+            ch.panLSmoother.snap(std::cos(theta));
+            ch.panRSmoother.snap(std::sin(theta));
+            ch.eqMixSmoother.snap(ch.eq.on ? 1.0f : 0.0f);
+        }
+        m_masterSmoother.snap(m_masterMute ? 0.0f : dbToLin(m_masterDb));
+        m_primed = true;
+    }
+
     // ── Étape 1 : trim + EQ -> denoise -> gate/comp -> détection, par voie ─────
     // Découpée en 3 passes pour permettre le denoise STÉRÉO LIÉ (qui a besoin des
     // deux canaux d'une paire en même temps) :
@@ -469,26 +548,40 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     {
         Channel& ch = m_channels[static_cast<size_t>(c)];
         float* data = channelData[c];
-        const float trimLin = dbToLin(ch.trimDb);
+        // Trim cible (linéaire, lissé par échantillon -> plus de zipper au geste).
+        const float trimTarget = dbToLin(ch.trimDb);
 
         const bool eqOn = ch.eq.on;
         ChannelEq& eq = ch.eq;
-        const bool hpfOn = eqOn && eq.hpfSlope != kSlopeOff;
+        const bool hpfOn = eq.hpfSlope != kSlopeOff;
         const bool hpf24 = eq.hpfSlope == kSlope24dB;
-        const bool lpfOn = eqOn && eq.lpfSlope != kSlopeOff;
+        const bool lpfOn = eq.lpfSlope != kSlopeOff;
         const bool lpf24 = eq.lpfSlope == kSlope24dB;
+
+        // Crossfade dry↔wet de l'EQ (P1.3) : cible 1=wet (eqOn) / 0=dry. Le
+        // bascule setEqOn ne fait plus de saut sec -> plus de clic. Quand
+        // mix==0 (EQ resté off) on saute la cascade biquad (économie + bit-exact).
+        const float eqMixTarget = eqOn ? 1.0f : 0.0f;
+        // Si l'EQ est off ET le crossfade déjà convergé à 0 -> bypass total exact
+        // (aucun biquad évalué : sortie bit-identique au signal pré-EQ).
+        const bool eqActive = eqOn || ch.eqMixSmoother.current > 1.0e-6f;
 
         for (int i = 0; i < nS; ++i)
         {
-            float s = data[i] * trimLin;
-            if (eqOn)
+            const float trimLin = ch.trimSmoother.process(trimTarget);
+            float s = data[i] * trimLin;   // signal SEC (post-trim, pré-EQ)
+            if (eqActive)
             {
-                if (hpfOn) { s = eq.hpf1.processSample(s); if (hpf24) s = eq.hpf2.processSample(s); }
-                s = eq.lf.processSample(s);
-                s = eq.lmf.processSample(s);
-                s = eq.hmf.processSample(s);
-                s = eq.hf.processSample(s);
-                if (lpfOn) { s = eq.lpf1.processSample(s); if (lpf24) s = eq.lpf2.processSample(s); }
+                const float mix = ch.eqMixSmoother.process(eqMixTarget);
+                float w = s;
+                if (hpfOn) { w = eq.hpf1.processSample(w); if (hpf24) w = eq.hpf2.processSample(w); }
+                w = eq.lf.processSample(w);
+                w = eq.lmf.processSample(w);
+                w = eq.hmf.processSample(w);
+                w = eq.hf.processSample(w);
+                if (lpfOn) { w = eq.lpf1.processSample(w); if (lpf24) w = eq.lpf2.processSample(w); }
+                // Crossfade : out = mix·wet + (1−mix)·dry. À mix==1 -> wet pur.
+                s = mix * w + (1.0f - mix) * s;
             }
             data[i] = s;
         }
@@ -676,8 +769,19 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     // ── Étape 5/6/7 : application + pan/master + mètres ──────────────────────
     double masterSumSqL = 0.0;
     double masterSumSqR = 0.0;
+    // Facteur master CIBLE (linéaire ; mute->0). Lissé PAR ÉCHANTILLON par
+    // m_masterSmoother (P1.1) -> plus de clic au mute/au geste du fader master.
+    // Un seul lisseur pour tout le moteur -> cohérence L/R et inter-voies.
     const float masterLin = dbToLin(m_masterDb);          // amplitude /20
-    const float masterFactor = m_masterMute ? 0.0f : masterLin;
+    const float masterTarget = m_masterMute ? 0.0f : masterLin;
+    // Pré-calcule le facteur master lissé pour TOUT le bloc (m_masterSmoother
+    // avancé EXACTEMENT nS fois). Chaque voie lit ensuite mFac[min(i,nF-1)] ->
+    // master cohérent et identique partout (pas d'avancement nCh× trop rapide).
+    // Borné à maxBlock (taille du scratch) : au-delà on fige (host ne dépasse pas).
+    float* mFac = m_masterFactorScratch.data();
+    const int nF = std::min(nS, m_maxBlock);
+    for (int i = 0; i < nF; ++i)
+        mFac[i] = m_masterSmoother.process(masterTarget);
 
     // Group OVERRIDE (PHASE 4a) : si AU MOINS un groupe a override actif, seules
     // les voies des groupes override-actifs passent (solo de groupe au monitoring).
@@ -687,9 +791,11 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
     for (int g = 0; g < kNumGroups; ++g)
         if (m_groupOverride[static_cast<size_t>(g)]) { anyGroupOverride = true; break; }
 
-    // Calcule le facteur de canal (fader×mute×solo×groupOverride) et le pan
-    // equal-power d'une voie. Sans état, RT-safe (capture par référence, aucune
-    // alloc). Factorisé pour être réutilisé par la branche mono ET la branche paire.
+    // Calcule le facteur de canal CIBLE (fader×mute×solo×groupOverride) et le pan
+    // equal-power CIBLE d'une voie. Sans état, RT-safe (capture par référence,
+    // aucune alloc). Ces CIBLES sont ensuite lissées PAR ÉCHANTILLON (P1.1/P1.2)
+    // via chanSmoother / panLSmoother / panRSmoother -> mute/solo/groupMute/
+    // groupOverride et le fader ne font plus de saut sec (anti-clic/pop).
     auto computeChanFactor = [&](const Channel& ch) noexcept -> float
     {
         const float faderLin = dbToLin(ch.faderDb);        // amplitude /20
@@ -731,10 +837,14 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
 
             const float targetGainDb = ch.automixGainDb;   // = chR.automixGainDb (Étape 4)
 
-            const float chanFactorL = computeChanFactor(ch);
-            const float chanFactorR = computeChanFactor(chR);
-            float panLl, panLr; computePan(ch,  panLl, panLr);
-            float panRl, panRr; computePan(chR, panRl, panRr);
+            // Cibles (lissées par échantillon ci-dessous). Le master est lissé par
+            // m_masterSmoother APRÈS la paire (cohérence L/R inter-voies) : ici on
+            // garde le facteur master constant par échantillon en l'avançant une
+            // seule fois pour la paire dans la boucle.
+            const float chanTargetL = computeChanFactor(ch);
+            const float chanTargetR = computeChanFactor(chR);
+            float panLlT, panLrT; computePan(ch,  panLlT, panLrT);
+            float panRlT, panRrT; computePan(chR, panRlT, panRrT);
 
             double sumSqL = 0.0;
             double sumSqR = 0.0;
@@ -743,8 +853,16 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
 
             for (int i = 0; i < nS; ++i)
             {
-                // UN SEUL lissage de gain pour la paire (smoother du maître).
+                // UN SEUL lissage de gain automix pour la paire (smoother du maître).
                 const float gLin = dbToLin(ch.gainSmoother.processSample(targetGainDb));
+                // Lissages anti-clic LINÉAIRES par échantillon (P1.1/P1.2).
+                const float chanFactorL = ch.chanSmoother.process(chanTargetL);
+                const float chanFactorR = chR.chanSmoother.process(chanTargetR);
+                const float panLl = ch.panLSmoother.process(panLlT);
+                const float panLr = ch.panRSmoother.process(panLrT);
+                const float panRl = chR.panLSmoother.process(panRlT);
+                const float panRr = chR.panRSmoother.process(panRrT);
+                const float masterFactor = mFac[i < nF ? i : nF - 1];
 
                 float preL = dL[i] * gLin * chanFactorL;
                 float outL = preL * masterFactor;
@@ -777,8 +895,9 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         float* data = channelData[c];
 
         const float targetGainDb = ch.automixGainDb;       // cible figée du bloc
-        const float chanFactor = computeChanFactor(ch);
-        float panL, panR; computePan(ch, panL, panR);
+        // Cibles lissées par échantillon (P1.1/P1.2).
+        const float chanTarget = computeChanFactor(ch);
+        float panLT, panRT; computePan(ch, panLT, panRT);
 
         // Mètre de la voie : puissance moyenne du signal de SORTIE de la voie
         // (post gain automix lissé, post fader/mute/solo) sur le bloc.
@@ -794,6 +913,11 @@ void ConsoleEngine::processBlock(float* const* channelData, int numCh, int numSa
         {
             // Lissage du gain automix dB par échantillon -> amplitude /20.
             const float gDb = ch.gainSmoother.processSample(targetGainDb);
+            // Lissages anti-clic LINÉAIRES par échantillon (P1.1/P1.2).
+            const float chanFactor = ch.chanSmoother.process(chanTarget);
+            const float panL = ch.panLSmoother.process(panLT);
+            const float panR = ch.panRSmoother.process(panRT);
+            const float masterFactor = mFac[i < nF ? i : nF - 1];
             // pre = niveau de PISTE post-fader/voie, AVANT master (sert au mètre de
             // voie -> stable quand on bouge le master).
             float pre = data[i] * dbToLin(gDb) * chanFactor;

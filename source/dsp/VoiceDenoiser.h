@@ -139,7 +139,18 @@ private:
     float m_overScale { 1.0f };   ///< 10^(thresholdDb/10) (sensibilité)
     float m_gainFloor { 0.1259f };///< 10^(-reductionDb/20) (plancher spectral)
     float m_alpha     { 0.98f };  ///< coef decision-directed (de smoothing)
+    float m_gainBeta  { 0.0f };   ///< lissage TEMPOREL du gain appliqué par bin
     bool  m_freqSmooth{ true };
+
+    /// Crossfade dry↔wet du de-noise au toggle on/off (P1.3) : cible 1 (on) / 0
+    /// (off). Lissé PAR TRAME (kEngageStep) -> le masque glisse doucement vers
+    /// l'identité à l'extinction (pas de saut d'enveloppe spectrale = pas de
+    /// clic). Effectif : gain_eff = wet·g + (1−wet)·1. Quand wet retombe à 0, le
+    /// chemin FFT est entièrement sauté (identité exacte = entrée retardée).
+    float m_wetMix    { 0.0f };
+    /// Pas de rampe du crossfade par TRAME (hop = kN/2). ~0.12 -> ~8 trames pour
+    /// converger ≈ 85 ms @48k : transition douce et inaudible.
+    static constexpr float kEngageStep = 0.12f;
 
     // ── STFT : fenêtre + buffers ring + scratch FFT (heap, alloués en prepare) ─
     // L = canal principal (mono ou gauche) ; R = canal droit (mode stéréo lié).
@@ -156,6 +167,7 @@ private:
     std::vector<float> m_minStore;   ///< min du sous-fenêtre précédent
     std::vector<float> m_gPrev;      ///< gain trame précédente (DD)
     std::vector<float> m_postPrev;   ///< a posteriori SNR trame préc. (DD)
+    std::vector<float> m_gApplied;   ///< gain APPLIQUÉ trame préc. (lissage temporel)
     int  m_subLen   { kSubLen };
     int  m_subCount { 0 };
     long m_framesSeen { 0 };
