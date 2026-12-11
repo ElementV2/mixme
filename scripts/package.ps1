@@ -10,7 +10,7 @@
     Le script vérifie aussi que le plugin ne dépend PAS du Visual C++
     Redistributable (runtime MSVC statique), sinon il échoue.
 
-    Utilisé tel quel par la CI de release (.github/workflows/release.yml).
+    Appelé par scripts\release.ps1 (publication locale, pas de CI).
 
 .PARAMETER SkipBuild
     Ne recompile pas : empaquette le build Release existant.

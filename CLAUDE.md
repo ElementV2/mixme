@@ -143,8 +143,9 @@ pluginval --validate build/.../MixMe.vst3 --strictness-level 10
 ### Distribution
 Runtime MSVC **statique** (aucune dépendance au VC++ Redistributable — ne pas revenir à /MD).
 Installateur Inno Setup (`installer/MixMe.iss`, `AppId` STABLE), livrables via
-`scripts/package.ps1` → `dist/`, release GitHub automatique sur tag `vX.Y.Z` (doit égaler
-`project(MixMe VERSION ...)`), vérification de MAJ dans le plugin (`source/console/update/`).
+`scripts/package.ps1` → `dist/`, vérification de MAJ dans le plugin (`source/console/update/`).
+**PAS de CI GitHub** (aucun crédit Actions — ne pas en recréer) : tests, pluginval et
+publication se font en local avec `scripts/release.ps1` (tag `vX.Y.Z` = `project(MixMe VERSION ...)`).
 Procédure complète : `docs/RELEASE.md`.
 
 ---

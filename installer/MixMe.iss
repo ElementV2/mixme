@@ -1,4 +1,4 @@
-; =============================================================================
+﻿; =============================================================================
 ; MixMe — installateur Windows (Inno Setup 6)
 ;
 ; Produit : MixMe-<version>-Setup.exe
@@ -13,7 +13,7 @@
 ; Aucune dépendance Microsoft à installer : le plugin est lié au runtime MSVC
 ; statique (CMAKE_MSVC_RUNTIME_LIBRARY dans CMakeLists.txt).
 ;
-; Compilation (normalement via scripts/package.ps1 ou la CI de release) :
+; Compilation (normalement via scripts/package.ps1 ou scripts/release.ps1) :
 ;   ISCC.exe /DAppVersion=0.1.0 /DBundleDir=<...>\MixMe.vst3 /DOutputDir=dist installer\MixMe.iss
 ; =============================================================================
 

@@ -45,7 +45,7 @@ sont acceptés ; drafts et pre-releases ignorés ; dépôt privé, hors-ligne ou
 verrouillée par l'hôte, c'est l'installateur qui fait le travail.
 
 Désactivation : `updateCheckEnabled` = `0` dans `MixMe.settings`, ou variable
-d'environnement `MIXME_DISABLE_UPDATE_CHECK=1` (utilisée par la CI pour pluginval).
+d'environnement `MIXME_DISABLE_UPDATE_CHECK=1` (posée par `release.ps1` pendant pluginval).
 
 > Tant que le dépôt est **privé**, l'API répond 404 : la vérification ne fait rien.
 > Elle s'active d'elle-même dès que le dépôt est public et qu'une release existe.
@@ -67,34 +67,39 @@ Fermer l'hôte, puis créer/éditer `%APPDATA%\MixMe\MixMe.settings` :
 
 Rouvrir MixMe : la pastille « MAJ v9.9.9 » apparaît. Supprimer le fichier ensuite.
 
-## Publier une nouvelle version
+## Publier une nouvelle version (100 % local, pas de CI)
+
+Il n'y a **pas de CI GitHub** (pas de crédits Actions) : tout se fait depuis le PC de dev
+avec `scripts/release.ps1`, qui enchaîne build Release → tests → pluginval strictness 10 →
+installateur/ZIP/SHA256 → tag Git → release GitHub (`gh`). Rien n'est publié si une étape échoue.
 
 1. Monter la version dans `CMakeLists.txt` : `project(MixMe VERSION 0.2.0 ...)`.
    (Ne **jamais** toucher `PLUGIN_CODE` / `PLUGIN_MANUFACTURER_CODE`.)
-2. Commit + push sur `main` (la CI `ci.yml` doit être verte).
-3. Taguer et pousser :
+2. Commit + push sur `main` (le script exige un arbre propre et synchronisé avec origin).
+3. Publier :
    ```powershell
-   git tag v0.2.0
-   git push origin v0.2.0
+   powershell -ExecutionPolicy Bypass -File scripts\release.ps1
    ```
-4. `release.yml` vérifie tag == version CMake, compile, lance les tests + pluginval
-   strictness 10, construit l'installateur et publie la release avec les notes générées
-   à partir des commits. Les utilisateurs voient la pastille dans les 24 h.
+   Le script refuse si le tag `vX.Y.Z` existe déjà. Les utilisateurs voient la pastille
+   de mise à jour dans les 24 h.
 
-Pour produire les livrables en local (sans publier) :
+Vérifier une version sans rien publier (tout sauf tag/push/release) :
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1 -DryRun
 ```
 
-Prérequis local : Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+Livrables seuls (sans tests ni pluginval) : `scripts\package.ps1`.
+
+Prérequis locaux : Visual Studio 2022 (C++), CMake, Inno Setup 6
+(`winget install JRSoftware.InnoSetup`), GitHub CLI connecté (`gh auth login`).
 
 ## Points ouverts avant une diffusion large
 
 - **Signature de code** : l'installateur n'est pas signé → Windows SmartScreen affiche
   « Windows a protégé votre ordinateur » (Informations complémentaires → Exécuter quand
   même) tant que le fichier n'a pas de réputation. Un certificat de signature (ou Azure
-  Trusted Signing) supprime l'alerte ; à brancher dans `release.yml` avant l'upload.
+  Trusted Signing) supprime l'alerte ; à brancher dans `scripts/release.ps1` avant la publication.
 - **Licence** : JUCE 7 en GPLv3 impose de publier un fichier `LICENSE` (GPLv3) et le
   code source ; l'installateur et le ZIP embarquent automatiquement `LICENSE` s'il existe
   à la racine. Distribution fermée → licence JUCE commerciale.

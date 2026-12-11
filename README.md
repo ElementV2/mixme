@@ -44,7 +44,7 @@ ctest --test-dir build -C Debug                       # doit être vert
 - Utilisateurs : télécharger `MixMe-X.Y.Z-Setup.exe` dans les **Releases** GitHub.
   Aucune dépendance (runtime MSVC statique). Le plugin propose ensuite lui-même les mises à jour.
 - Livrables en local : `powershell -ExecutionPolicy Bypass -File scripts\package.ps1` → `dist\`.
-- Publier une version : `docs/RELEASE.md` (bump de version → tag `vX.Y.Z` → la CI publie).
+- Publier une version (local, pas de CI) : bump de version puis `scripts\release.ps1` — voir `docs/RELEASE.md`.
 
 ## Structure du code
 ```
@@ -61,8 +61,7 @@ source/
     └── ui/     # ConsoleEditor, ChannelStrip, EQ/Dynamics/Denoise editors, UpdateBanner, LookAndFeel
 tests/          # Catch2, headless (ne linke pas JUCE)
 installer/      # MixMe.iss (Inno Setup) → MixMe-X.Y.Z-Setup.exe
-scripts/        # package.ps1 : installateur + ZIP + SHA256 dans dist/
-.github/        # CI (build/tests/pluginval) + release sur tag vX.Y.Z
+scripts/        # package.ps1 (livrables dans dist/) · release.ps1 (tests + pluginval + publication)
 ```
 
 ## Documents
