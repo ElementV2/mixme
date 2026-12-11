@@ -21,11 +21,29 @@ Le tout sans aucun cablage entre instances : c'est une seule instance multi-cana
 
 2. INSTALLATION
 --------------------------------------------------------------------------------
-1) Copie le DOSSIER ENTIER "MixMe.vst3" dans :
+Configuration : Windows 10 ou 11, 64 bits. Rien d'autre a installer.
 
-       C:\Program Files\Common Files\VST3\
+1) Lance "MixMe-x.y.z-Setup.exe" et suis l'assistant. Le dossier propose
+   (C:\Program Files\Common Files\VST3) est celui que TOUS les logiciels audio
+   scannent : ne le change que si ton logiciel utilise un autre dossier VST3.
 
-2) Ouvre ton logiciel audio (Reaper, vMix, Cubase, Live...) et fais un rescan.
+   (Installation manuelle avec le ZIP : copie le DOSSIER ENTIER "MixMe.vst3"
+    dans C:\Program Files\Common Files\VST3\)
+
+   Windows peut afficher "Windows a protege votre ordinateur" : clique sur
+   "Informations complementaires" puis "Executer quand meme".
+
+2) Ouvre ton logiciel audio (Reaper, vMix, Cubase, Nuendo...) et fais un rescan.
+   Il faut un logiciel qui accepte une piste MULTICANAL (Reaper est ideal).
+
+MISES A JOUR : quand une nouvelle version sort, une pastille "MAJ vX.Y.Z"
+apparait en haut de la fenetre de MixMe. Clique dessus -> "Installer" : MixMe
+telecharge et lance l'installateur. Enregistre ta session avant : l'installateur
+te proposera de fermer ton logiciel audio pour remplacer le plugin.
+(La verification se fait au plus une fois par jour. Pour la desactiver : mettre
+ updateCheckEnabled a 0 dans %APPDATA%\MixMe\MixMe.settings)
+
+DESINSTALLER : Parametres Windows -> Applications -> MixMe -> Desinstaller.
 
 3) Charge MixMe sur une piste/bus qui recoit PLUSIEURS canaux d'entree
    (16 par defaut, negociable de 1 a 64). Chaque canal d'entree = une voie de la

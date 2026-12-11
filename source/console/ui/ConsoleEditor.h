@@ -8,6 +8,7 @@
 #include "EqEditorComponent.h"
 #include "DynamicsEditorComponent.h"
 #include "DenoiseEditorComponent.h"
+#include "UpdateBanner.h"
 #include "../ConsoleProcessor.h"
 
 // =============================================================================
@@ -122,6 +123,7 @@ private:
     juce::TextButton m_viewDenoiseBtn; // bascule vers vue Denoise
     juce::TextButton m_menuBtn;        // bouton « … » (overflow) à droite de la top bar
     juce::Label      m_logoLabel;      // (obsolète, conservé masqué)
+    UpdateBanner     m_updateBanner;   // pastille « MAJ vX.Y.Z » (masquée si à jour)
 
     // ── STRIPS ────────────────────────────────────────────────────────────────
     juce::Component  m_stripsArea;

@@ -43,6 +43,7 @@ add_executable(dsp_tests
     VoiceDenoiserTests.cpp
     AntiClickTests.cpp
     StressLongRunTests.cpp
+    SemanticVersionTests.cpp
     ${MIXME_DSP_SOURCES}
 )
 

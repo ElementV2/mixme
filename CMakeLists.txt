@@ -8,6 +8,18 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# ── Runtime MSVC STATIQUE (distribution sans dépendance Microsoft) ──────────
+# Par défaut MSVC lie la CRT en DLL (/MD) → le plugin exige MSVCP140.dll /
+# VCRUNTIME140.dll (Visual C++ Redistributable). Absent chez l'utilisateur, le
+# VST3 n'apparaît tout simplement pas après le scan. /MT embarque la CRT dans le
+# binaire : rien à installer. Défini AVANT FetchContent pour que JUCE, juceaide
+# et Catch2 utilisent la même CRT (sinon erreurs LNK2038 au link).
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Dépôt GitHub interrogé par la vérification de mise à jour (owner/repo).
+# Releases attendues : tag vX.Y.Z + asset « MixMe-X.Y.Z-Setup.exe » (docs/RELEASE.md).
+set(MIXME_UPDATE_REPO "ElementV2/mixme" CACHE STRING "Dépôt GitHub des releases (owner/repo)")
+
 # ── JUCE via FetchContent ────────────────────────────────────────────────────
 # Changer ce tag pour mettre à jour JUCE. NE PAS modifier à la légère :
 # vérifier la compatibilité avec les modules utilisés.
@@ -93,6 +105,10 @@ target_sources(MixMe
         source/console/ui/EqEditorComponent.cpp
         source/console/ui/DynamicsEditorComponent.cpp
         source/console/ui/DenoiseEditorComponent.cpp
+        source/console/ui/UpdateBanner.cpp
+
+        # Vérification / téléchargement des mises à jour (thread dédié, jamais audio)
+        source/console/update/UpdateChecker.cpp
 )
 
 # ── Includes ──────────────────────────────────────────────────────────────────
@@ -112,6 +128,8 @@ target_compile_definitions(MixMe
         # Supprimer les avertissements JUCE sur les identifiants.
         JUCE_DISPLAY_SPLASH_SCREEN=0
         JUCE_REPORT_APP_USAGE=0
+    PRIVATE
+        MIXME_UPDATE_REPO="${MIXME_UPDATE_REPO}"
 )
 
 # ── Modules JUCE ──────────────────────────────────────────────────────────────

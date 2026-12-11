@@ -206,6 +206,10 @@ void ConsoleEditor::buildTopBar()
     m_logoLabel.setMinimumHorizontalScale(0.6f);         // s'ajuste au lieu de couper
     addAndMakeVisible(m_logoLabel);
 
+    // Pastille de mise à jour : se rend visible d'elle-même quand l'UpdateChecker
+    // (partagé, thread réseau dédié) signale une version plus récente.
+    addChildComponent(m_updateBanner);
+
     // m_menuBtn non utilisé (le design ne veut pas de bouton « … »).
     juce::ignoreUnused(m_menuBtn);
 }
@@ -468,6 +472,11 @@ void ConsoleEditor::resized()
         // hauteur modérée (~20 px) centrée verticalement — sinon le texte est
         // étiré sur toute la barre. Largeur large (84) pour ne pas tronquer.
         m_logoLabel.setBounds(tb.removeFromRight(84).reduced(0, 4));
+        tb.removeFromRight(10);
+
+        // Pastille de mise à jour à gauche du wordmark (place réservée même
+        // masquée : la barre ne « saute » pas quand elle apparaît).
+        m_updateBanner.setBounds(tb.removeFromRight(UpdateBanner::kPreferredWidth).reduced(0, 2));
         tb.removeFromRight(10);
 
         // Gauche : PRESET + CLR SOLO

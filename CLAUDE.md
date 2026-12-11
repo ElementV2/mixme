@@ -140,6 +140,13 @@ pluginval --validate build/.../MixMe.vst3 --strictness-level 10
 
 > Développer/déboguer dans **Reaper** (chargement rapide du VST3, scan instantané).
 
+### Distribution
+Runtime MSVC **statique** (aucune dépendance au VC++ Redistributable — ne pas revenir à /MD).
+Installateur Inno Setup (`installer/MixMe.iss`, `AppId` STABLE), livrables via
+`scripts/package.ps1` → `dist/`, release GitHub automatique sur tag `vX.Y.Z` (doit égaler
+`project(MixMe VERSION ...)`), vérification de MAJ dans le plugin (`source/console/update/`).
+Procédure complète : `docs/RELEASE.md`.
+
 ---
 
 ## 4. Conventions de code

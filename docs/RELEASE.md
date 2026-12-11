@@ -1,0 +1,101 @@
+# Distribution & releases — MixMe
+
+## Ce que reçoit l'utilisateur
+
+Chaque release GitHub contient :
+
+| Fichier | Pour qui |
+|---|---|
+| `MixMe-X.Y.Z-Setup.exe` | **Tout le monde.** Assistant FR/EN, choix du dossier VST3, désinstalleur. |
+| `MixMe-X.Y.Z-Windows-x64.zip` | Installation manuelle (bundle `MixMe.vst3` + guide). |
+| `SHA256SUMS.txt` | Empreintes de contrôle. |
+
+**Aucune dépendance à installer** : le plugin est lié au runtime MSVC **statique**
+(`CMAKE_MSVC_RUNTIME_LIBRARY` dans `CMakeLists.txt`). Il n'importe que des DLL système
+présentes sur tout Windows 10/11 (y compris les éditions N). `scripts/package.ps1` refuse
+d'empaqueter un binaire qui dépendrait de `MSVCP140.dll` / `VCRUNTIME140.dll`.
+
+## Installateur (`installer/MixMe.iss`, Inno Setup 6)
+
+- Dossier par défaut : `C:\Program Files\Common Files\VST3` (modifiable à la 1re installation).
+- **Mise à jour en place** : même `AppId` → le dossier choisi est retrouvé, la page « dossier »
+  est sautée, l'ancien bundle est supprimé avant la copie (pas de fichier orphelin).
+- Si un hôte a chargé MixMe (DLL verrouillée), l'installateur propose de le fermer.
+- Désinstalleur + guide dans `Program Files\MixMe`, entrée dans « Applications ».
+- ⚠️ **Ne jamais changer l'`AppId`** (comme `PLUGIN_CODE` dans CMake) : les mises à jour
+  ne retrouveraient plus l'installation existante.
+
+## Mises à jour automatiques (dans le plugin)
+
+`source/console/update/UpdateChecker` (thread réseau dédié, jamais l'audio thread) :
+
+1. À l'ouverture de la fenêtre de MixMe, interroge
+   `https://api.github.com/repos/<MIXME_UPDATE_REPO>/releases/latest`, **au plus une fois
+   par 24 h** (résultat mis en cache dans `%APPDATA%\MixMe\MixMe.settings`).
+2. Si le tag `vX.Y.Z` est plus récent que la version du plugin → pastille **« MAJ vX.Y.Z »**
+   dans la barre du haut (`UpdateBanner`).
+3. Clic → boîte de dialogue : **Installer** (télécharge l'asset `*-Setup.exe` dans `%TEMP%`,
+   vérifie qu'il s'agit d'un exécutable, le lance → invite UAC → assistant) /
+   **Voir les nouveautés** (page de la release) / **Plus tard** (masqué jusqu'au prochain
+   chargement).
+
+Garde-fous : seuls les assets hébergés sur `https://github.com/<repo>/releases/download/`
+sont acceptés ; drafts et pre-releases ignorés ; dépôt privé, hors-ligne ou erreur API →
+**aucun message** (silence total). Le plugin ne se remplace jamais lui-même : la DLL est
+verrouillée par l'hôte, c'est l'installateur qui fait le travail.
+
+Désactivation : `updateCheckEnabled` = `0` dans `MixMe.settings`, ou variable
+d'environnement `MIXME_DISABLE_UPDATE_CHECK=1` (utilisée par la CI pour pluginval).
+
+> Tant que le dépôt est **privé**, l'API répond 404 : la vérification ne fait rien.
+> Elle s'active d'elle-même dès que le dépôt est public et qu'une release existe.
+
+### Tester la pastille sans publier de release
+
+Fermer l'hôte, puis créer/éditer `%APPDATA%\MixMe\MixMe.settings` :
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<PROPERTIES>
+  <VALUE name="updateLastCheckMs" val="9999999999999"/>
+  <VALUE name="updateLatestVersion" val="9.9.9"/>
+  <VALUE name="updateLatestPageUrl" val="https://github.com/ElementV2/mixme/releases"/>
+  <VALUE name="updateLatestInstallerUrl" val=""/>
+  <VALUE name="updateLatestNotes" val="Test de la pastille."/>
+</PROPERTIES>
+```
+
+Rouvrir MixMe : la pastille « MAJ v9.9.9 » apparaît. Supprimer le fichier ensuite.
+
+## Publier une nouvelle version
+
+1. Monter la version dans `CMakeLists.txt` : `project(MixMe VERSION 0.2.0 ...)`.
+   (Ne **jamais** toucher `PLUGIN_CODE` / `PLUGIN_MANUFACTURER_CODE`.)
+2. Commit + push sur `main` (la CI `ci.yml` doit être verte).
+3. Taguer et pousser :
+   ```powershell
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+4. `release.yml` vérifie tag == version CMake, compile, lance les tests + pluginval
+   strictness 10, construit l'installateur et publie la release avec les notes générées
+   à partir des commits. Les utilisateurs voient la pastille dans les 24 h.
+
+Pour produire les livrables en local (sans publier) :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+Prérequis local : Inno Setup 6 (`winget install JRSoftware.InnoSetup`).
+
+## Points ouverts avant une diffusion large
+
+- **Signature de code** : l'installateur n'est pas signé → Windows SmartScreen affiche
+  « Windows a protégé votre ordinateur » (Informations complémentaires → Exécuter quand
+  même) tant que le fichier n'a pas de réputation. Un certificat de signature (ou Azure
+  Trusted Signing) supprime l'alerte ; à brancher dans `release.yml` avant l'upload.
+- **Licence** : JUCE 7 en GPLv3 impose de publier un fichier `LICENSE` (GPLv3) et le
+  code source ; l'installateur et le ZIP embarquent automatiquement `LICENSE` s'il existe
+  à la racine. Distribution fermée → licence JUCE commerciale.
+- **macOS** : non couvert (build sur Mac + signature + notarisation Apple).
