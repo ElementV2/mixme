@@ -1,4 +1,4 @@
-# Distribution & releases — MixMe
+﻿# Distribution & releases — MixMe
 
 ## Ce que reçoit l'utilisateur
 
@@ -7,6 +7,7 @@ Chaque release GitHub contient :
 | Fichier | Pour qui |
 |---|---|
 | `MixMe-X.Y.Z-Setup.exe` | **Tout le monde.** Assistant FR/EN, choix du dossier VST3, désinstalleur. |
+| `MixMe-Setup.exe` | Le même installateur sous un nom fixe, pour le lien direct permanent. |
 | `MixMe-X.Y.Z-Windows-x64.zip` | Installation manuelle (bundle `MixMe.vst3` + guide). |
 | `SHA256SUMS.txt` | Empreintes de contrôle. |
 
@@ -14,6 +15,15 @@ Chaque release GitHub contient :
 (`CMAKE_MSVC_RUNTIME_LIBRARY` dans `CMakeLists.txt`). Il n'importe que des DLL système
 présentes sur tout Windows 10/11 (y compris les éditions N). `scripts/package.ps1` refuse
 d'empaqueter un binaire qui dépendrait de `MSVCP140.dll` / `VCRUNTIME140.dll`.
+
+## Liens à partager (toujours la dernière version)
+
+- Page de la dernière release : https://github.com/ElementV2/mixme/releases/latest
+- Téléchargement direct de l'installateur :
+  https://github.com/ElementV2/mixme/releases/latest/download/MixMe-Setup.exe
+
+Le second repose sur l'asset au nom fixe `MixMe-Setup.exe` (créé par `scripts/package.ps1`) :
+ne pas le renommer.
 
 ## Installateur (`installer/MixMe.iss`, Inno Setup 6)
 

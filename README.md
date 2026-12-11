@@ -41,7 +41,8 @@ ctest --test-dir build -C Debug                       # doit être vert
 ```
 
 ## Distribution & mises à jour
-- Utilisateurs : télécharger `MixMe-X.Y.Z-Setup.exe` dans les **Releases** GitHub.
+- Utilisateurs : **[télécharger le dernier installateur](https://github.com/ElementV2/mixme/releases/latest/download/MixMe-Setup.exe)**
+  (ou la page des [Releases](https://github.com/ElementV2/mixme/releases/latest)).
   Aucune dépendance (runtime MSVC statique). Le plugin propose ensuite lui-même les mises à jour.
 - Livrables en local : `powershell -ExecutionPolicy Bypass -File scripts\package.ps1` → `dist\`.
 - Publier une version (local, pas de CI) : bump de version puis `scripts\release.ps1` — voir `docs/RELEASE.md`.

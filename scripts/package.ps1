@@ -2,6 +2,8 @@
 .SYNOPSIS
     Construit les livrables de distribution Windows de MixMe dans dist\ :
       - MixMe-<version>-Setup.exe      (installateur, à donner aux utilisateurs)
+      - MixMe-Setup.exe                (même fichier, nom FIXE → lien direct permanent
+                                        /releases/latest/download/MixMe-Setup.exe)
       - MixMe-<version>-Windows-x64.zip (bundle VST3 brut + guide, installation manuelle)
       - SHA256SUMS.txt
 
@@ -89,6 +91,13 @@ New-Item -ItemType Directory -Path $dist | Out-Null
 
 & $iscc /Q "/DAppVersion=$version" "/DBundleDir=$bundle" "/DOutputDir=$dist" (Join-Path $root "installer\MixMe.iss")
 if ($LASTEXITCODE -ne 0) { throw "Échec de la compilation de l'installateur." }
+
+# ── Copie à nom fixe (lien de téléchargement direct permanent) ───────────────
+# GitHub sert /releases/latest/download/<nom> pour un nom d'asset constant :
+# https://github.com/<repo>/releases/latest/download/MixMe-Setup.exe télécharge
+# toujours le dernier installateur. Le nom finit par « -Setup.exe » : l'UpdateChecker
+# l'accepte aussi (contenu identique à la version numérotée).
+Copy-Item (Join-Path $dist "MixMe-$version-Setup.exe") (Join-Path $dist "MixMe-Setup.exe")
 
 # ── ZIP portable (installation manuelle) ─────────────────────────────────────
 $staging = Join-Path $dist "zip-staging"

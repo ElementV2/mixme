@@ -101,8 +101,8 @@ try {
 Step "Livrables (installateur, ZIP, SHA256)"
 & (Join-Path $PSScriptRoot "package.ps1") -SkipBuild -BuildDir $BuildDir
 $assets = Get-ChildItem (Join-Path $root "dist") -File
-if (-not ($assets | Where-Object Name -eq "MixMe-$version-Setup.exe")) {
-    throw "Installateur MixMe-$version-Setup.exe absent de dist\."
+foreach ($required in @("MixMe-$version-Setup.exe", "MixMe-Setup.exe")) {
+    if (-not ($assets | Where-Object Name -eq $required)) { throw "$required absent de dist\." }
 }
 
 if ($DryRun) {
@@ -119,7 +119,8 @@ Step "Publication de la release GitHub"
 $notes = @"
 ## Installation
 
-1. Télécharger **MixMe-$version-Setup.exe** ci-dessous et le lancer.
+1. Télécharger **MixMe-$version-Setup.exe** ci-dessous et le lancer
+   (lien direct, toujours la dernière version : https://github.com/ElementV2/mixme/releases/latest/download/MixMe-Setup.exe).
 2. Choisir le dossier VST3 (le dossier par défaut convient à tous les logiciels audio).
 3. Relancer le scan des plugins dans votre logiciel audio.
 
