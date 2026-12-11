@@ -70,3 +70,8 @@ scripts/        # package.ps1 (livrables dans dist/) · release.ps1 (tests + plu
 - `docs/ARCHITECTURE.md` — structure en 3 couches (DSP core / plugin / UI), cycle de vie audio.
 - `docs/DSP_SPEC.md` — spécification des algorithmes (gain-sharing, EQ, gate/comp, de-noise).
 - `GUIDE_MixMe.txt` — guide utilisateur (prise en main, dépannage).
+
+## Licence
+MixMe est distribué sous **GNU GPL v3** (voir `LICENSE`), comme JUCE en édition open source.
+Vous pouvez utiliser, modifier et redistribuer MixMe ; toute version redistribuée doit
+rester sous GPLv3 avec son code source. Copyright (C) 2026 MixMe Audio.

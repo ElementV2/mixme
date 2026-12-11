@@ -27,10 +27,13 @@ namespace {
     juce::String repo()            { return MIXME_UPDATE_REPO; }
     juce::String repoPagePrefix()  { return "https://github.com/" + repo() + "/"; }
 
+    // Fichier DÉDIÉ %APPDATA%\MixMe\Updater.settings. Surtout pas « MixMe.settings » :
+    // c'est celui de l'hôte Standalone de JUCE (périphérique audio + état) ; deux
+    // PropertiesFile sur le même fichier s'écraseraient mutuellement.
     juce::PropertiesFile::Options settingsOptions()
     {
         juce::PropertiesFile::Options o;
-        o.applicationName     = "MixMe";
+        o.applicationName     = "Updater";
         o.filenameSuffix      = ".settings";
         o.folderName          = "MixMe";
         o.osxLibrarySubFolder = "Application Support";

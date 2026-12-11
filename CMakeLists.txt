@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 # ── Métadonnées du projet ────────────────────────────────────────────────────
-project(MixMe VERSION 0.1.0 LANGUAGES CXX)
+project(MixMe VERSION 0.1.1 LANGUAGES CXX)
 
 # C++20 strict, sans extensions (conformité cross-platform).
 set(CMAKE_CXX_STANDARD 20)
@@ -64,8 +64,8 @@ juce_add_plugin(MixMe
     PLUGIN_NAME              "MixMe"
     PRODUCT_NAME             "MixMe"
     COMPANY_NAME             "MixMe Audio"
-    COMPANY_WEBSITE          "https://github.com/mixme-audio"
-    COMPANY_EMAIL            "contact via GitHub issues"
+    COMPANY_WEBSITE          "https://github.com/ElementV2/mixme"
+    # Pas de COMPANY_EMAIL : il serait gravé dans le binaire distribué. Contact = issues GitHub.
     BUNDLE_ID                "com.mixme-audio.MixMe"
 
     # ── Catégorie VST3 : Fx|Dynamics (CLAUDE.md §1.3) ────────────────────────

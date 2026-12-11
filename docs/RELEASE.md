@@ -31,7 +31,7 @@ d'empaqueter un binaire qui dépendrait de `MSVCP140.dll` / `VCRUNTIME140.dll`.
 
 1. À l'ouverture de la fenêtre de MixMe, interroge
    `https://api.github.com/repos/<MIXME_UPDATE_REPO>/releases/latest`, **au plus une fois
-   par 24 h** (résultat mis en cache dans `%APPDATA%\MixMe\MixMe.settings`).
+   par 24 h** (résultat mis en cache dans `%APPDATA%\MixMe\Updater.settings`).
 2. Si le tag `vX.Y.Z` est plus récent que la version du plugin → pastille **« MAJ vX.Y.Z »**
    dans la barre du haut (`UpdateBanner`).
 3. Clic → boîte de dialogue : **Installer** (télécharge l'asset `*-Setup.exe` dans `%TEMP%`,
@@ -44,7 +44,7 @@ sont acceptés ; drafts et pre-releases ignorés ; dépôt privé, hors-ligne ou
 **aucun message** (silence total). Le plugin ne se remplace jamais lui-même : la DLL est
 verrouillée par l'hôte, c'est l'installateur qui fait le travail.
 
-Désactivation : `updateCheckEnabled` = `0` dans `MixMe.settings`, ou variable
+Désactivation : `updateCheckEnabled` = `0` dans `Updater.settings`, ou variable
 d'environnement `MIXME_DISABLE_UPDATE_CHECK=1` (posée par `release.ps1` pendant pluginval).
 
 > Tant que le dépôt est **privé**, l'API répond 404 : la vérification ne fait rien.
@@ -52,7 +52,7 @@ d'environnement `MIXME_DISABLE_UPDATE_CHECK=1` (posée par `release.ps1` pendant
 
 ### Tester la pastille sans publier de release
 
-Fermer l'hôte, puis créer/éditer `%APPDATA%\MixMe\MixMe.settings` :
+Fermer l'hôte, puis créer/éditer `%APPDATA%\MixMe\Updater.settings` :
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -100,7 +100,6 @@ Prérequis locaux : Visual Studio 2022 (C++), CMake, Inno Setup 6
   « Windows a protégé votre ordinateur » (Informations complémentaires → Exécuter quand
   même) tant que le fichier n'a pas de réputation. Un certificat de signature (ou Azure
   Trusted Signing) supprime l'alerte ; à brancher dans `scripts/release.ps1` avant la publication.
-- **Licence** : JUCE 7 en GPLv3 impose de publier un fichier `LICENSE` (GPLv3) et le
-  code source ; l'installateur et le ZIP embarquent automatiquement `LICENSE` s'il existe
-  à la racine. Distribution fermée → licence JUCE commerciale.
+- **Licence** : ✅ MixMe est sous GPLv3 (`LICENSE`), copié automatiquement dans
+  l'installateur et le ZIP. Distribution fermée → licence JUCE commerciale.
 - **macOS** : non couvert (build sur Mac + signature + notarisation Apple).

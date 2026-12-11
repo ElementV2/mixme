@@ -239,5 +239,6 @@ dans ce cas sans condition : toute la console (toutes les voies + le gain-sharin
 vit dans une seule instance, indépendamment de l'hôte.
 
 ## 10. Licence
-JUCE en GPLv3 par défaut. Pour une distribution propriétaire fermée, licence JUCE
+MixMe est publié sous **GPLv3** (`LICENSE` à la racine, embarqué dans l'installateur et le ZIP),
+imposé par JUCE en édition open source. Pour une distribution propriétaire fermée, licence JUCE
 commerciale requise (hors scope du code).

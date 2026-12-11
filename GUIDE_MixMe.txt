@@ -41,7 +41,7 @@ apparait en haut de la fenetre de MixMe. Clique dessus -> "Installer" : MixMe
 telecharge et lance l'installateur. Enregistre ta session avant : l'installateur
 te proposera de fermer ton logiciel audio pour remplacer le plugin.
 (La verification se fait au plus une fois par jour. Pour la desactiver : mettre
- updateCheckEnabled a 0 dans %APPDATA%\MixMe\MixMe.settings)
+ updateCheckEnabled a 0 dans %APPDATA%\MixMe\Updater.settings)
 
 DESINSTALLER : Parametres Windows -> Applications -> MixMe -> Desinstaller.
 

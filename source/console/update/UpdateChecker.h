@@ -12,7 +12,7 @@
 // Principe :
 //   - À l'ouverture de l'éditeur, interroge l'API GitHub
 //     (GET /repos/<MIXME_UPDATE_REPO>/releases/latest) au plus UNE fois par 24 h
-//     (horodatage dans le fichier de réglages utilisateur « MixMe.settings »).
+//     (horodatage dans le fichier de réglages utilisateur « Updater.settings »).
 //     Entre deux vérifications, le résultat en cache est affiché immédiatement.
 //   - Si le tag de la release (vX.Y.Z) est plus récent que JucePlugin_VersionString,
 //     l'état passe à UpdateAvailable et les écouteurs (UpdateBanner) sont notifiés.
@@ -33,7 +33,7 @@
 // Instance unique par processus : à utiliser via juce::SharedResourcePointer, de
 // sorte que 10 instances de MixMe ouvertes ne déclenchent qu'une vérification.
 //
-// Désactivation : réglage « updateCheckEnabled=0 » dans MixMe.settings, ou variable
+// Désactivation : réglage « updateCheckEnabled=0 » dans Updater.settings, ou variable
 // d'environnement MIXME_DISABLE_UPDATE_CHECK=1 (CI, pluginval, studios hors-ligne).
 // Dépôt privé / hors-ligne / API en erreur → silence total (aucune alerte).
 // =============================================================================
